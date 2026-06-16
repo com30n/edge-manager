@@ -1,0 +1,35 @@
+replicaCount: 1
+
+image:
+  repository: edge-manager
+  tag: latest
+  pullPolicy: IfNotPresent
+
+targetNamespace: edge-proxy
+ingressClassName: nginx
+
+serviceAccount:
+  create: true
+  name: ""
+
+rbac:
+  create: true
+
+podAnnotations: {}
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: nginx
+  host: edge-manager.home.example.dev
+  tls: true
+  annotations: {}
+
+resources: {}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

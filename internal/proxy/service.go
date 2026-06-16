@@ -1,0 +1,509 @@
+package proxy
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	coreapply "k8s.io/client-go/applyconfigurations/core/v1"
+	discoveryapply "k8s.io/client-go/applyconfigurations/discovery/v1"
+	networkingapply "k8s.io/client-go/applyconfigurations/networking/v1"
+	"k8s.io/client-go/kubernetes"
+)
+
+const (
+	labelName      = "app.kubernetes.io/name"
+	labelPartOf    = "app.kubernetes.io/part-of"
+	labelManagedBy = "app.kubernetes.io/managed-by"
+	partOfValue    = "edge-proxy"
+
+	annotationHostname        = "external-dns.alpha.kubernetes.io/hostname"
+	annotationBackendProtocol = "nginx.ingress.kubernetes.io/backend-protocol"
+	annotationSSLRedirect     = "nginx.ingress.kubernetes.io/ssl-redirect"
+)
+
+var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+type Options struct {
+	Namespace        string
+	IngressClassName string
+	FieldManager     string
+}
+
+type Service struct {
+	client           kubernetes.Interface
+	namespace        string
+	ingressClassName string
+	fieldManager     string
+}
+
+func NewService(client kubernetes.Interface, opts Options) *Service {
+	return &Service{
+		client:           client,
+		namespace:        fallback(opts.Namespace, "edge-proxy"),
+		ingressClassName: fallback(opts.IngressClassName, "nginx"),
+		fieldManager:     fallback(opts.FieldManager, "edge-manager"),
+	}
+}
+
+func (s *Service) List(ctx context.Context) ([]HostRoute, error) {
+	selector := labels.SelectorFromSet(labels.Set{labelPartOf: partOfValue}).String()
+
+	ingresses, err := s.client.NetworkingV1().Ingresses(s.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, err
+	}
+	services, err := s.client.CoreV1().Services(s.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, err
+	}
+	slicesList, err := s.client.DiscoveryV1().EndpointSlices(s.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, err
+	}
+
+	byName := map[string]*HostRoute{}
+	for i := range services.Items {
+		service := &services.Items[i]
+		route := s.baseRoute(service.Name)
+		route.mergeService(service)
+		byName[service.Name] = route
+	}
+	for i := range ingresses.Items {
+		ingress := &ingresses.Items[i]
+		route := byName[ingress.Name]
+		if route == nil {
+			route = s.baseRoute(ingress.Name)
+			byName[ingress.Name] = route
+		}
+		route.mergeIngress(ingress)
+	}
+	for i := range slicesList.Items {
+		endpointSlice := &slicesList.Items[i]
+		serviceName := endpointSlice.Labels[discoveryv1.LabelServiceName]
+		if serviceName == "" {
+			serviceName = endpointSlice.Name
+		}
+		route := byName[serviceName]
+		if route == nil {
+			route = s.baseRoute(serviceName)
+			byName[serviceName] = route
+		}
+		route.mergeEndpointSlice(endpointSlice)
+	}
+
+	routes := make([]HostRoute, 0, len(byName))
+	for _, route := range byName {
+		routes = append(routes, *route)
+	}
+	sort.Slice(routes, func(i, j int) bool {
+		return routes[i].Name < routes[j].Name
+	})
+	return routes, nil
+}
+
+func (s *Service) Apply(ctx context.Context, route HostRoute) (HostRoute, error) {
+	route = s.withDefaults(route)
+	if err := validate(route); err != nil {
+		return HostRoute{}, err
+	}
+	if err := s.ensureWritable(ctx, route.Name); err != nil {
+		return HostRoute{}, err
+	}
+
+	if _, err := s.client.CoreV1().Services(s.namespace).Apply(ctx, serviceApply(route), metav1.ApplyOptions{
+		FieldManager: s.fieldManager,
+		Force:        true,
+	}); err != nil {
+		return HostRoute{}, fmt.Errorf("apply service: %w", err)
+	}
+	if _, err := s.client.DiscoveryV1().EndpointSlices(s.namespace).Apply(ctx, endpointSliceApply(route), metav1.ApplyOptions{
+		FieldManager: s.fieldManager,
+		Force:        true,
+	}); err != nil {
+		return HostRoute{}, fmt.Errorf("apply endpointslice: %w", err)
+	}
+	if _, err := s.client.NetworkingV1().Ingresses(s.namespace).Apply(ctx, ingressApply(route), metav1.ApplyOptions{
+		FieldManager: s.fieldManager,
+		Force:        true,
+	}); err != nil {
+		return HostRoute{}, fmt.Errorf("apply ingress: %w", err)
+	}
+
+	applied, err := s.Get(ctx, route.Name)
+	if err != nil {
+		return route, nil
+	}
+	return applied, nil
+}
+
+func (s *Service) Get(ctx context.Context, name string) (HostRoute, error) {
+	routes, err := s.List(ctx)
+	if err != nil {
+		return HostRoute{}, err
+	}
+	for _, route := range routes {
+		if route.Name == name {
+			return route, nil
+		}
+	}
+	return HostRoute{}, apierrors.NewNotFound(corev1.Resource("service"), name)
+}
+
+func (s *Service) Delete(ctx context.Context, name string) error {
+	if !validDNSLabel(name) {
+		return fmt.Errorf("invalid route name %q", name)
+	}
+	if err := s.ensureWritable(ctx, name); err != nil {
+		return err
+	}
+	propagation := metav1.DeletePropagationForeground
+	deleteOptions := metav1.DeleteOptions{PropagationPolicy: &propagation}
+
+	if err := s.deleteEndpointSlices(ctx, name); err != nil {
+		return err
+	}
+	if err := s.client.NetworkingV1().Ingresses(s.namespace).Delete(ctx, name, deleteOptions); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err := s.client.CoreV1().Services(s.namespace).Delete(ctx, name, deleteOptions); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) ensureWritable(ctx context.Context, name string) error {
+	if err := s.ensureOwnedService(ctx, name); err != nil {
+		return err
+	}
+	if err := s.ensureOwnedIngress(ctx, name); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) ensureOwnedService(ctx context.Context, name string) error {
+	item, err := s.client.CoreV1().Services(s.namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if item.Labels[labelPartOf] != partOfValue {
+		return fmt.Errorf("service %q exists but is not labeled %s=%s", name, labelPartOf, partOfValue)
+	}
+	return nil
+}
+
+func (s *Service) ensureOwnedIngress(ctx context.Context, name string) error {
+	item, err := s.client.NetworkingV1().Ingresses(s.namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if item.Labels[labelPartOf] != partOfValue {
+		return fmt.Errorf("ingress %q exists but is not labeled %s=%s", name, labelPartOf, partOfValue)
+	}
+	return nil
+}
+
+func (s *Service) deleteEndpointSlices(ctx context.Context, name string) error {
+	selector := labels.SelectorFromSet(labels.Set{
+		labelPartOf:                  partOfValue,
+		discoveryv1.LabelServiceName: name,
+	}).String()
+	items, err := s.client.DiscoveryV1().EndpointSlices(s.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return err
+	}
+	for _, item := range items.Items {
+		if err := s.client.DiscoveryV1().EndpointSlices(s.namespace).Delete(ctx, item.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) baseRoute(name string) *HostRoute {
+	return &HostRoute{
+		Name:             name,
+		Scheme:           "http",
+		ServicePort:      80,
+		Path:             "/",
+		TLS:              true,
+		SSLRedirect:      true,
+		IngressClassName: s.ingressClassName,
+	}
+}
+
+func (s *Service) withDefaults(route HostRoute) HostRoute {
+	route.Name = strings.TrimSpace(strings.ToLower(route.Name))
+	route.Host = strings.TrimSpace(strings.ToLower(route.Host))
+	route.TargetIP = strings.TrimSpace(route.TargetIP)
+	route.Scheme = strings.ToLower(strings.TrimSpace(route.Scheme))
+	route.Path = strings.TrimSpace(route.Path)
+	route.IngressClassName = strings.TrimSpace(route.IngressClassName)
+	if route.Scheme == "" {
+		route.Scheme = "http"
+	}
+	if route.Path == "" {
+		route.Path = "/"
+	}
+	if route.IngressClassName == "" {
+		route.IngressClassName = s.ingressClassName
+	}
+	if route.ServicePort == 0 {
+		if route.Scheme == "https" {
+			route.ServicePort = 443
+		} else {
+			route.ServicePort = 80
+		}
+	}
+	return route
+}
+
+func serviceApply(route HostRoute) *coreapply.ServiceApplyConfiguration {
+	portName := route.portName()
+	return coreapply.Service(route.Name, "").
+		WithLabels(commonLabels(route)).
+		WithSpec(coreapply.ServiceSpec().
+			WithType(corev1.ServiceTypeClusterIP).
+			WithPorts(coreapply.ServicePort().
+				WithName(portName).
+				WithProtocol(corev1.ProtocolTCP).
+				WithPort(route.ServicePort).
+				WithTargetPort(intstr.FromInt(int(route.TargetPort)))))
+}
+
+func endpointSliceApply(route HostRoute) *discoveryapply.EndpointSliceApplyConfiguration {
+	portName := route.portName()
+	return discoveryapply.EndpointSlice(route.Name, "").
+		WithAddressType(discoveryv1.AddressTypeIPv4).
+		WithLabels(endpointSliceLabels(route)).
+		WithPorts(discoveryapply.EndpointPort().
+			WithName(portName).
+			WithProtocol(corev1.ProtocolTCP).
+			WithPort(route.TargetPort)).
+		WithEndpoints(discoveryapply.Endpoint().
+			WithAddresses(route.TargetIP))
+}
+
+func ingressApply(route HostRoute) *networkingapply.IngressApplyConfiguration {
+	pathType := networkingv1.PathTypePrefix
+	backend := networkingapply.IngressBackend().
+		WithService(networkingapply.IngressServiceBackend().
+			WithName(route.Name).
+			WithPort(networkingapply.ServiceBackendPort().
+				WithName(route.portName())))
+	path := networkingapply.HTTPIngressPath().
+		WithPath(route.Path).
+		WithPathType(pathType).
+		WithBackend(backend)
+	rule := networkingapply.IngressRule().
+		WithHost(route.Host).
+		WithHTTP(networkingapply.HTTPIngressRuleValue().WithPaths(path))
+	apply := networkingapply.Ingress(route.Name, "").
+		WithLabels(commonLabels(route)).
+		WithAnnotations(ingressAnnotations(route)).
+		WithSpec(networkingapply.IngressSpec().
+			WithIngressClassName(route.IngressClassName).
+			WithRules(rule))
+	if route.TLS {
+		apply.Spec.WithTLS(networkingapply.IngressTLS().WithHosts(route.Host))
+	}
+	return apply
+}
+
+func commonLabels(route HostRoute) map[string]string {
+	return map[string]string{
+		labelName:      route.Name,
+		labelPartOf:    partOfValue,
+		labelManagedBy: "edge-manager",
+	}
+}
+
+func endpointSliceLabels(route HostRoute) map[string]string {
+	labels := commonLabels(route)
+	labels[discoveryv1.LabelServiceName] = route.Name
+	labels[discoveryv1.LabelManagedBy] = "edge-manager"
+	return labels
+}
+
+func ingressAnnotations(route HostRoute) map[string]string {
+	annotations := map[string]string{
+		annotationHostname:    route.Host,
+		annotationSSLRedirect: strconv.FormatBool(route.SSLRedirect),
+	}
+	if route.Scheme == "https" {
+		annotations[annotationBackendProtocol] = "HTTPS"
+	}
+	for key, value := range route.ExtraAnnotations {
+		if ignoredAnnotation(key) {
+			continue
+		}
+		annotations[key] = value
+	}
+	return annotations
+}
+
+func (route *HostRoute) mergeService(service *corev1.Service) {
+	route.Status.ClusterIP = service.Spec.ClusterIP
+	if len(service.Spec.Ports) == 0 {
+		return
+	}
+	port := service.Spec.Ports[0]
+	route.ServicePort = port.Port
+	if port.TargetPort.IntVal > 0 {
+		route.TargetPort = port.TargetPort.IntVal
+	}
+	if port.Name == "https" {
+		route.Scheme = "https"
+	}
+}
+
+func (route *HostRoute) mergeEndpointSlice(endpointSlice *discoveryv1.EndpointSlice) {
+	route.Status.EndpointSlice = endpointSlice.Name
+	if len(endpointSlice.Endpoints) > 0 && len(endpointSlice.Endpoints[0].Addresses) > 0 {
+		route.TargetIP = endpointSlice.Endpoints[0].Addresses[0]
+	}
+	if len(endpointSlice.Ports) > 0 {
+		port := endpointSlice.Ports[0]
+		if port.Port != nil {
+			route.TargetPort = *port.Port
+		}
+		if port.Name != nil && *port.Name == "https" {
+			route.Scheme = "https"
+		}
+	}
+}
+
+func (route *HostRoute) mergeIngress(ingress *networkingv1.Ingress) {
+	if ingress.Spec.IngressClassName != nil {
+		route.IngressClassName = *ingress.Spec.IngressClassName
+	}
+	if len(ingress.Spec.Rules) > 0 {
+		rule := ingress.Spec.Rules[0]
+		route.Host = rule.Host
+		if rule.HTTP != nil && len(rule.HTTP.Paths) > 0 {
+			path := rule.HTTP.Paths[0]
+			route.Path = path.Path
+			if path.Backend.Service != nil {
+				if path.Backend.Service.Port.Name == "https" {
+					route.Scheme = "https"
+				}
+			}
+		}
+	}
+	route.TLS = len(ingress.Spec.TLS) > 0
+	route.ExtraAnnotations = map[string]string{}
+	for key, value := range ingress.Annotations {
+		switch key {
+		case annotationBackendProtocol:
+			if strings.EqualFold(value, "https") {
+				route.Scheme = "https"
+			}
+		case annotationSSLRedirect:
+			route.SSLRedirect = value != "false"
+		case annotationHostname, "kubectl.kubernetes.io/last-applied-configuration":
+			continue
+		default:
+			route.ExtraAnnotations[key] = value
+		}
+	}
+	route.Status.LoadBalancer = ingressLoadBalancer(ingress)
+}
+
+func ingressLoadBalancer(ingress *networkingv1.Ingress) string {
+	if len(ingress.Status.LoadBalancer.Ingress) == 0 {
+		return ""
+	}
+	entry := ingress.Status.LoadBalancer.Ingress[0]
+	if entry.IP != "" {
+		return entry.IP
+	}
+	return entry.Hostname
+}
+
+func (route HostRoute) portName() string {
+	if route.Scheme == "https" {
+		return "https"
+	}
+	return "http"
+}
+
+func validate(route HostRoute) error {
+	if !validDNSLabel(route.Name) {
+		return fmt.Errorf("name must be a DNS label")
+	}
+	if !validHost(route.Host) {
+		return fmt.Errorf("host must be a DNS name without scheme")
+	}
+	if _, err := netip.ParseAddr(route.TargetIP); err != nil {
+		return fmt.Errorf("targetIP must be a valid IP address")
+	}
+	if route.TargetPort <= 0 || route.TargetPort > 65535 {
+		return fmt.Errorf("targetPort must be between 1 and 65535")
+	}
+	if route.ServicePort <= 0 || route.ServicePort > 65535 {
+		return fmt.Errorf("servicePort must be between 1 and 65535")
+	}
+	if !slices.Contains([]string{"http", "https"}, route.Scheme) {
+		return fmt.Errorf("scheme must be http or https")
+	}
+	if !strings.HasPrefix(route.Path, "/") {
+		return fmt.Errorf("path must start with /")
+	}
+	if route.IngressClassName == "" {
+		return fmt.Errorf("ingressClassName is required")
+	}
+	return nil
+}
+
+func validDNSLabel(value string) bool {
+	return len(value) <= 63 && dnsLabel.MatchString(value)
+}
+
+func validHost(value string) bool {
+	if value == "" || len(value) > 253 || strings.Contains(value, "://") {
+		return false
+	}
+	labels := strings.Split(strings.TrimSuffix(value, "."), ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if !validDNSLabel(label) {
+			return false
+		}
+	}
+	return true
+}
+
+func ignoredAnnotation(key string) bool {
+	return key == annotationHostname ||
+		key == annotationBackendProtocol ||
+		key == annotationSSLRedirect ||
+		key == "kubectl.kubernetes.io/last-applied-configuration"
+}
+
+func fallback(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}

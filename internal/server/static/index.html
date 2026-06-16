@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Edge Proxy Manager</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div>
+          <h1>Edge Proxy Manager</h1>
+          <p>Ingress, Service, and EndpointSlice control for <strong>edge-proxy</strong>.</p>
+        </div>
+        <div class="topbar-actions">
+          <button id="refresh" type="button" class="secondary">Refresh</button>
+          <button id="new-host" type="button">New host</button>
+        </div>
+      </header>
+
+      <section class="workspace">
+        <section class="panel table-panel" aria-labelledby="hosts-title">
+          <div class="panel-heading">
+            <div>
+              <h2 id="hosts-title">Hosts</h2>
+              <span id="count" class="muted">Loading records...</span>
+            </div>
+            <div id="table-message" class="table-message" role="status"></div>
+          </div>
+
+          <div class="toolbar">
+            <label class="search-field" for="search">
+              <span>Search</span>
+              <input id="search" type="search" placeholder="name, host, target IP" autocomplete="off" />
+            </label>
+            <label for="scheme-filter">
+              <span>Upstream scheme</span>
+              <select id="scheme-filter">
+                <option value="all">All schemes</option>
+                <option value="http">HTTP</option>
+                <option value="https">HTTPS</option>
+              </select>
+            </label>
+            <label for="status-filter">
+              <span>Route type</span>
+              <select id="status-filter">
+                <option value="all">All routes</option>
+                <option value="ingress">Public host</option>
+                <option value="service-only">Service only</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <colgroup>
+                <col class="route-col" />
+                <col class="upstream-col" />
+                <col class="kube-col" />
+                <col class="actions-col" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>Route</th>
+                  <th>Upstream</th>
+                  <th>Cluster objects</th>
+                  <th class="actions-col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="routes"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <aside class="panel inspector" aria-labelledby="form-title">
+          <form id="route-form">
+            <div class="inspector-heading">
+              <div>
+                <h2 id="form-title">New host</h2>
+                <p id="form-subtitle">Create a reverse-proxy record.</p>
+              </div>
+              <button id="reset-form" type="button" class="secondary">Clear</button>
+            </div>
+
+            <div class="form-grid">
+              <label>
+                <span>Name</span>
+                <input name="name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" placeholder="ha" />
+              </label>
+
+              <label>
+                <span>Public host</span>
+                <input name="host" required placeholder="ha.home.example.dev" />
+              </label>
+
+              <label>
+                <span>Target IP</span>
+                <input name="targetIP" required placeholder="192.168.1.94" />
+              </label>
+
+              <label>
+                <span>Target port</span>
+                <input name="targetPort" required type="number" min="1" max="65535" placeholder="8123" />
+              </label>
+
+              <label>
+                <span>Upstream scheme</span>
+                <select name="scheme">
+                  <option value="http">HTTP</option>
+                  <option value="https">HTTPS</option>
+                </select>
+              </label>
+
+              <label>
+                <span>Service port</span>
+                <input name="servicePort" type="number" min="1" max="65535" />
+              </label>
+            </div>
+
+            <details class="advanced">
+              <summary>Advanced ingress options</summary>
+              <div class="form-grid">
+                <label>
+                  <span>Path</span>
+                  <input name="path" value="/" />
+                </label>
+                <label>
+                  <span>Ingress class</span>
+                  <input name="ingressClassName" value="nginx" />
+                </label>
+              </div>
+              <div class="checks">
+                <label><input name="tls" type="checkbox" checked /> TLS host entry</label>
+                <label><input name="sslRedirect" type="checkbox" checked /> SSL redirect</label>
+              </div>
+              <label>
+                <span>Extra annotations JSON</span>
+                <textarea name="extraAnnotations" rows="4" placeholder='{"nginx.ingress.kubernetes.io/proxy-read-timeout":"3600"}'></textarea>
+              </label>
+            </details>
+
+            <div class="form-actions">
+              <button type="submit">Save host</button>
+              <span id="form-message" role="status"></span>
+            </div>
+          </form>
+        </aside>
+      </section>
+    </main>
+
+    <template id="route-template">
+      <tr>
+        <td class="route-cell"></td>
+        <td class="upstream-cell"></td>
+        <td class="kube-cell"></td>
+        <td class="row-actions"></td>
+      </tr>
+    </template>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

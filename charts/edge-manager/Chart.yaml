@@ -1,0 +1,6 @@
+apiVersion: v2
+name: edge-manager
+description: Web UI and API for managing edge-proxy Ingress, Service, and EndpointSlice records.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
