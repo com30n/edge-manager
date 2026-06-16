@@ -428,8 +428,8 @@ form {
   padding: 0 18px 16px;
 }
 
-.form-grid > label:nth-child(1),
-.form-grid > label:nth-child(2) {
+.primary-fields > label:nth-child(1),
+.primary-fields > label:nth-child(2) {
   grid-column: 1 / -1;
 }
 
@@ -502,8 +502,8 @@ form {
     grid-template-columns: 1fr;
   }
 
-  .form-grid > label:nth-child(1),
-  .form-grid > label:nth-child(2) {
+  .primary-fields > label:nth-child(1),
+  .primary-fields > label:nth-child(2) {
     grid-column: auto;
   }
 }

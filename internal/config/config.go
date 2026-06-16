@@ -1,20 +1,56 @@
 package config
 
-import "os"
+import (
+	"encoding/json"
+	"os"
+	"strconv"
+)
 
 type Config struct {
-	Addr             string
-	Namespace        string
-	IngressClassName string
-	FieldManager     string
+	Addr                          string
+	Namespace                     string
+	IngressClassName              string
+	FieldManager                  string
+	PartOfLabelValue              string
+	ManagedByLabelValue           string
+	DefaultScheme                 string
+	HTTPServicePort               int32
+	HTTPSServicePort              int32
+	DefaultPath                   string
+	DefaultPathType               string
+	DefaultTLS                    bool
+	DefaultSSLRedirect            bool
+	EndpointSliceAddressType      string
+	ExternalDNSEnabled            bool
+	ExternalDNSHostnameAnnotation string
+	ExternalDNSDefaultAnnotations map[string]string
+	IngressDefaultAnnotations     map[string]string
+	BackendProtocolAnnotation     string
+	SSLRedirectAnnotation         string
 }
 
 func Load() Config {
 	return Config{
-		Addr:             env("EDGE_ADDR", ":8080"),
-		Namespace:        env("EDGE_NAMESPACE", "edge-proxy"),
-		IngressClassName: env("EDGE_INGRESS_CLASS", "nginx"),
-		FieldManager:     env("EDGE_FIELD_MANAGER", "edge-manager"),
+		Addr:                          env("EDGE_ADDR", ":8080"),
+		Namespace:                     env("EDGE_NAMESPACE", "edge-proxy"),
+		IngressClassName:              env("EDGE_INGRESS_CLASS", "nginx"),
+		FieldManager:                  env("EDGE_FIELD_MANAGER", "edge-manager"),
+		PartOfLabelValue:              env("EDGE_LABEL_PART_OF", "edge-proxy"),
+		ManagedByLabelValue:           env("EDGE_LABEL_MANAGED_BY", "edge-manager"),
+		DefaultScheme:                 env("EDGE_DEFAULT_SCHEME", "http"),
+		HTTPServicePort:               int32Env("EDGE_SERVICE_PORT_HTTP", 80),
+		HTTPSServicePort:              int32Env("EDGE_SERVICE_PORT_HTTPS", 443),
+		DefaultPath:                   env("EDGE_DEFAULT_PATH", "/"),
+		DefaultPathType:               env("EDGE_DEFAULT_PATH_TYPE", "Prefix"),
+		DefaultTLS:                    boolEnv("EDGE_DEFAULT_TLS", true),
+		DefaultSSLRedirect:            boolEnv("EDGE_DEFAULT_SSL_REDIRECT", true),
+		EndpointSliceAddressType:      env("EDGE_ENDPOINT_SLICE_ADDRESS_TYPE", "IPv4"),
+		ExternalDNSEnabled:            boolEnv("EDGE_EXTERNAL_DNS_ENABLED", true),
+		ExternalDNSHostnameAnnotation: env("EDGE_EXTERNAL_DNS_HOSTNAME_ANNOTATION", "external-dns.alpha.kubernetes.io/hostname"),
+		ExternalDNSDefaultAnnotations: mapEnv("EDGE_EXTERNAL_DNS_DEFAULT_ANNOTATIONS"),
+		IngressDefaultAnnotations:     mapEnv("EDGE_INGRESS_DEFAULT_ANNOTATIONS"),
+		BackendProtocolAnnotation:     optionalEnv("EDGE_BACKEND_PROTOCOL_ANNOTATION", "nginx.ingress.kubernetes.io/backend-protocol"),
+		SSLRedirectAnnotation:         optionalEnv("EDGE_SSL_REDIRECT_ANNOTATION", "nginx.ingress.kubernetes.io/ssl-redirect"),
 	}
 }
 
@@ -23,4 +59,59 @@ func env(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func optionalEnv(key, fallback string) string {
+	value, ok := os.LookupEnv(key)
+	if !ok {
+		return fallback
+	}
+	return value
+}
+
+func boolEnv(key string, fallback bool) bool {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
+func int32Env(key string, fallback int32) int32 {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(value, 10, 32)
+	if err != nil {
+		return fallback
+	}
+	return int32(parsed)
+}
+
+func mapEnv(key string) map[string]string {
+	value := os.Getenv(key)
+	if value == "" {
+		return map[string]string{}
+	}
+	raw := map[string]any{}
+	if err := json.Unmarshal([]byte(value), &raw); err != nil {
+		return map[string]string{}
+	}
+	parsed := make(map[string]string, len(raw))
+	for key, value := range raw {
+		switch typed := value.(type) {
+		case string:
+			parsed[key] = typed
+		case bool:
+			parsed[key] = strconv.FormatBool(typed)
+		case float64:
+			parsed[key] = strconv.FormatFloat(typed, 'f', -1, 64)
+		}
+	}
+	return parsed
 }

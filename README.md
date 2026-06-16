@@ -1,47 +1,283 @@
 # Edge Manager
 
-Edge Manager is a small Go web service for managing reverse-proxy entries in the `edge-proxy` namespace.
+Edge Manager is a Kubernetes-native replacement for small reverse proxy managers. Instead of storing proxy records in a standalone application, it creates ordinary Kubernetes `Ingress`, selector-less `Service`, and `EndpointSlice` objects. Your ingress controller routes traffic, ExternalDNS creates DNS records, and cert-manager or your ingress controller can handle TLS certificates.
 
-The current cluster pattern is:
+This is useful for homelab and internal-platform setups where the upstream service already exists on a LAN or another reachable network address, but you want DNS, routing, and ownership to stay visible in Kubernetes.
 
-- `Ingress` with `ingressClassName: nginx`
-- `external-dns.alpha.kubernetes.io/hostname` for AdGuard DNS publishing
-- selector-less `Service` with a named `http` or `https` port
-- manual `EndpointSlice` with the target LAN IP and port
-- shared label `app.kubernetes.io/part-of=edge-proxy`
+## How It Works
+
+For every host entry, Edge Manager applies three objects in `targetNamespace`:
+
+- `Ingress`: public host, path, ingress class, TLS flag, and annotations.
+- `Service`: stable in-cluster backend referenced by the Ingress.
+- `EndpointSlice`: manually points the Service at the target IP and port.
+
+The web UI and JSON API manage only objects with the configured ownership labels. Existing user-managed Kubernetes objects are left alone.
+
+## Requirements
+
+- Kubernetes cluster with `networking.k8s.io/v1` Ingress and EndpointSlice support.
+- `kubectl` and Helm 3.
+- An ingress controller, for example ingress-nginx, Traefik, HAProxy, or another controller that supports Kubernetes Ingress.
+- ExternalDNS configured for your DNS provider, such as Cloudflare, Route53, RFC2136, Pi-hole, or an AdGuard Home webhook provider.
+- Optional: cert-manager, if you want Kubernetes-managed certificates.
+
+Edge Manager does not configure DNS or certificates by itself. It writes the Kubernetes objects and annotations those controllers consume.
+
+## Example Platform Setup
+
+The commands below are examples for a new cluster. Adapt versions, provider values, email addresses, and domain names for your environment.
+
+### Ingress Controller
+
+Example with ingress-nginx:
+
+```sh
+helm upgrade --install ingress-nginx ingress-nginx \
+  --repo https://kubernetes.github.io/ingress-nginx \
+  --namespace ingress-nginx \
+  --create-namespace
+
+kubectl wait --namespace ingress-nginx \
+  --for=condition=ready pod \
+  --selector=app.kubernetes.io/component=controller \
+  --timeout=120s
+
+kubectl get service ingress-nginx-controller --namespace ingress-nginx
+```
+
+Record the external IP or hostname of the controller. Your DNS records should point there.
+
+### ExternalDNS
+
+ExternalDNS watches Kubernetes resources and writes records to a DNS provider. Edge Manager creates Ingress hosts and, by default, adds `external-dns.alpha.kubernetes.io/hostname`.
+
+Install the Helm chart:
+
+```sh
+helm repo add external-dns https://kubernetes-sigs.github.io/external-dns/
+helm repo update
+```
+
+Example `external-dns-values.yaml` for an RFC2136-compatible DNS server:
+
+```yaml
+provider:
+  name: rfc2136
+
+sources:
+  - ingress
+
+domainFilters:
+  - example.com
+
+registry: txt
+txtOwnerId: edge-manager-example
+policy: sync
+
+extraArgs:
+  - --rfc2136-host=192.0.2.53
+  - --rfc2136-port=53
+  - --rfc2136-zone=example.com
+  - --rfc2136-tsig-secret-alg=hmac-sha256
+  - --rfc2136-tsig-axfr
+
+env:
+  - name: EXTERNAL_DNS_RFC2136_TSIG_KEYNAME
+    valueFrom:
+      secretKeyRef:
+        name: external-dns-rfc2136
+        key: tsig-keyname
+  - name: EXTERNAL_DNS_RFC2136_TSIG_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: external-dns-rfc2136
+        key: tsig-secret
+```
+
+Create the secret and install ExternalDNS:
+
+```sh
+kubectl create namespace external-dns
+kubectl -n external-dns create secret generic external-dns-rfc2136 \
+  --from-literal=tsig-keyname=externaldns-key \
+  --from-literal=tsig-secret='replace-me'
+
+helm upgrade --install external-dns external-dns/external-dns \
+  --namespace external-dns \
+  -f external-dns-values.yaml
+```
+
+For AdGuard Home, use an ExternalDNS provider or webhook that supports it, then keep `sources: [ingress]` and set `domainFilters` to the zone Edge Manager will manage.
+
+### cert-manager
+
+Install cert-manager:
+
+```sh
+helm install cert-manager oci://quay.io/jetstack/charts/cert-manager \
+  --version v1.20.2 \
+  --namespace cert-manager \
+  --create-namespace \
+  --set crds.enabled=true
+```
+
+Example ACME HTTP-01 `ClusterIssuer` for ingress class `nginx`:
+
+```yaml
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    email: admin@example.com
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-staging-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx
+```
+
+Apply it with:
+
+```sh
+kubectl apply -f clusterissuer.yaml
+```
+
+For private zones or internal-only hosts, prefer DNS-01 or an internal CA. Edge Manager can add cert-manager annotations to managed Ingresses through Helm values. Generated route TLS and the chart UI Ingress currently set `spec.tls.hosts`; if your cert-manager flow requires `tls.secretName`, create certificates separately or add that support before relying on automatic ACME issuance.
+
+## Install Edge Manager
+
+Create the namespace where managed route objects will live:
+
+```sh
+kubectl create namespace edge-proxy
+```
+
+Create `edge-manager-values.yaml`:
+
+```yaml
+targetNamespace: edge-proxy
+ingressClassName: nginx
+
+defaults:
+  scheme: http
+  servicePorts:
+    http: 80
+    https: 443
+  path: /
+  pathType: Prefix
+  tls: true
+  sslRedirect: true
+
+externalDNS:
+  enabled: true
+  hostnameAnnotation: external-dns.alpha.kubernetes.io/hostname
+  defaultAnnotations:
+    external-dns.alpha.kubernetes.io/ttl: "60"
+
+ingressController:
+  backendProtocolAnnotation: nginx.ingress.kubernetes.io/backend-protocol
+  sslRedirectAnnotation: nginx.ingress.kubernetes.io/ssl-redirect
+  defaultAnnotations:
+    cert-manager.io/cluster-issuer: letsencrypt-staging
+
+ingress:
+  enabled: true
+  className: nginx
+  host: edge-manager.example.com
+  tls: true
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-staging
+```
+
+Install a released OCI chart. Replace `<owner>` and the version with the GitHub repository owner and release you want:
+
+```sh
+helm upgrade --install edge-manager oci://ghcr.io/<owner>/charts/edge-manager \
+  --version 0.1.0 \
+  --namespace edge-manager \
+  --create-namespace \
+  -f edge-manager-values.yaml
+```
+
+The released chart already defaults to the matching published image, for example `ghcr.io/<owner>/edge-manager:0.1.0`. Override `image.repository` and `image.tag` only when testing a fork or a custom development build. The chart creates a `Role` in `targetNamespace` for `services`, `ingresses`, and `endpointslices`, plus a `RoleBinding` to the Edge Manager service account.
+
+## Verify
+
+```sh
+kubectl -n edge-manager rollout status deployment/edge-manager
+kubectl -n edge-proxy get ingress,service,endpointslice
+kubectl -n external-dns logs deploy/external-dns --tail=100
+```
+
+Open `https://edge-manager.example.com`, create a route named `app-example-com` for host `app.example.com`, and point it to a reachable upstream IP and port. Then verify:
+
+```sh
+kubectl -n edge-proxy get ingress app-example-com -o yaml
+dig +short app.example.com
+```
 
 ## Local Development
 
 ```sh
-go test ./...
-EDGE_NAMESPACE=edge-proxy EDGE_INGRESS_CLASS=nginx go run ./cmd/edge-manager
+make test
+make run
 ```
 
-Open `http://127.0.0.1:8080` and manage hosts from the UI.
+`make run` starts the Go server on `http://127.0.0.1:8080` with `EDGE_NAMESPACE=edge-proxy` and `EDGE_INGRESS_CLASS=nginx`.
+
+Useful commands:
+
+```sh
+make build
+make docker-build IMAGE=edge-manager:local
+make helm-lint
+go test ./...
+```
 
 ## API
 
-- `GET /api/hosts` lists routes from `Ingress`, `Service`, and `EndpointSlice`.
+- `GET /api/hosts` lists managed routes.
+- `GET /api/config` returns UI defaults from environment or Helm values.
 - `POST /api/hosts` creates or updates a route.
 - `PUT /api/hosts/{name}` creates or updates a named route.
-- `DELETE /api/hosts/{name}` removes the `Ingress`, `Service`, and matching `EndpointSlice`.
+- `DELETE /api/hosts/{name}` removes the managed `Ingress`, `Service`, and matching `EndpointSlice`.
 
-## Container
+## Configuration
 
-```sh
-docker build -t edge-manager:local .
-```
+Most runtime settings are exposed as Helm values:
 
-## Helm
+- `targetNamespace`: namespace for generated route objects.
+- `ingressClassName`: default class for generated route Ingresses.
+- `defaults.*`: UI and API defaults for scheme, ports, path, path type, TLS, and redirects.
+- `externalDNS.*`: hostname annotation and default ExternalDNS annotations.
+- `ingressController.*`: backend protocol, redirect, and controller-specific annotations.
+- `endpointSlice.addressType`: usually `IPv4`, or `IPv6` for IPv6 targets.
+- `managedLabels.*`: ownership labels used for discovery and protection.
+- `ingress.*`: optional Ingress that exposes the Edge Manager UI.
 
-```sh
-helm lint charts/edge-manager
-helm install edge-manager charts/edge-manager \
-  --namespace edge-manager \
-  --create-namespace \
-  --set image.repository=your-registry/edge-manager \
-  --set image.tag=latest \
-  --set targetNamespace=edge-proxy
-```
+Equivalent environment variables are set in `charts/edge-manager/templates/deployment.yaml`.
 
-The chart creates RBAC in `targetNamespace` for `services`, `ingresses`, and `endpointslices`.
+## Releases
+
+Releases are cut from SemVer tags such as `v0.1.0`. The `Release` GitHub Action publishes:
+
+- container image: `ghcr.io/<owner>/edge-manager:<version>`;
+- stable image aliases: `<major>.<minor>` and `latest`; `<major>` starts at `1.0.0`;
+- Helm chart: `oci://ghcr.io/<owner>/charts/edge-manager --version <version>`;
+- GitHub Release notes extracted from `CHANGELOG.md`.
+
+Use Conventional Commits and update `CHANGELOG.md` with `git-cliff` before tagging. See `docs/release.md` for the full release checklist.
+
+## References
+
+- ingress-nginx installation: <https://kubernetes.github.io/ingress-nginx/deploy/>
+- ExternalDNS chart: <https://kubernetes-sigs.github.io/external-dns/latest/charts/external-dns/>
+- ExternalDNS annotations: <https://kubernetes-sigs.github.io/external-dns/latest/docs/annotations/annotations/>
+- ExternalDNS RFC2136 tutorial: <https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/rfc2136/>
+- cert-manager Helm install: <https://cert-manager.io/docs/installation/helm/>
+- cert-manager Ingress usage: <https://cert-manager.io/docs/usage/ingress/>

@@ -15,6 +15,20 @@ const statusFilter = document.querySelector("#status-filter");
 
 let routes = [];
 let pendingDeleteName = "";
+let appConfig = {
+  defaults: {
+    scheme: "http",
+    ingressClassName: "nginx",
+    servicePorts: { http: 80, https: 443 },
+    path: "/",
+    pathType: "Prefix",
+    tls: true,
+    sslRedirect: true,
+  },
+  endpointSlice: { addressType: "IPv4" },
+  externalDNS: { enabled: true, hostnameAnnotation: "external-dns.alpha.kubernetes.io/hostname", defaultAnnotations: {} },
+  ingress: { defaultAnnotations: {}, backendProtocolAnnotation: "", sslRedirectAnnotation: "" },
+};
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -35,6 +49,34 @@ async function loadRoutes() {
   pendingDeleteName = "";
   tableMessage.textContent = "";
   renderRoutes();
+}
+
+async function loadConfig() {
+  const config = await api("/api/config");
+  appConfig = {
+    ...appConfig,
+    ...config,
+    defaults: {
+      ...appConfig.defaults,
+      ...(config.defaults || {}),
+      servicePorts: {
+        ...appConfig.defaults.servicePorts,
+        ...(config.defaults?.servicePorts || {}),
+      },
+    },
+    externalDNS: {
+      ...appConfig.externalDNS,
+      ...(config.externalDNS || {}),
+    },
+    ingress: {
+      ...appConfig.ingress,
+      ...(config.ingress || {}),
+    },
+    endpointSlice: {
+      ...appConfig.endpointSlice,
+      ...(config.endpointSlice || {}),
+    },
+  };
 }
 
 function renderRoutes() {
@@ -159,10 +201,11 @@ function fillForm(route) {
   form.elements.host.value = route.host || "";
   form.elements.targetIP.value = route.targetIP || "";
   form.elements.targetPort.value = route.targetPort || "";
-  form.elements.scheme.value = route.scheme || "http";
+  form.elements.scheme.value = route.scheme || defaultScheme();
   form.elements.servicePort.value = route.servicePort || defaultServicePort(route);
-  form.elements.path.value = route.path || "/";
-  form.elements.ingressClassName.value = route.ingressClassName || "nginx";
+  form.elements.path.value = route.path || defaultPath();
+  form.elements.pathType.value = route.pathType || defaultPathType();
+  form.elements.ingressClassName.value = route.ingressClassName || defaultIngressClassName();
   form.elements.tls.checked = route.tls !== false;
   form.elements.sslRedirect.checked = route.sslRedirect !== false;
   form.elements.extraAnnotations.value = route.extraAnnotations
@@ -179,11 +222,13 @@ function clearForm() {
   form.reset();
   formTitle.textContent = "New host";
   formSubtitle.textContent = "Create a reverse-proxy record.";
-  form.elements.path.value = "/";
-  form.elements.ingressClassName.value = "nginx";
+  form.elements.scheme.value = defaultScheme();
+  form.elements.path.value = defaultPath();
+  form.elements.pathType.value = defaultPathType();
+  form.elements.ingressClassName.value = defaultIngressClassName();
   form.elements.servicePort.value = defaultServicePort({ scheme: form.elements.scheme.value });
-  form.elements.tls.checked = true;
-  form.elements.sslRedirect.checked = true;
+  form.elements.tls.checked = appConfig.defaults.tls !== false;
+  form.elements.sslRedirect.checked = appConfig.defaults.sslRedirect !== false;
   document.querySelector(".advanced").open = false;
   formMessage.textContent = "";
   pendingDeleteName = "";
@@ -203,8 +248,9 @@ function readForm() {
     targetPort: Number(form.elements.targetPort.value),
     scheme: form.elements.scheme.value,
     servicePort: Number(form.elements.servicePort.value || 0),
-    path: form.elements.path.value.trim() || "/",
-    ingressClassName: form.elements.ingressClassName.value.trim() || "nginx",
+    path: form.elements.path.value.trim() || defaultPath(),
+    pathType: form.elements.pathType.value || defaultPathType(),
+    ingressClassName: form.elements.ingressClassName.value.trim() || defaultIngressClassName(),
     tls: form.elements.tls.checked,
     sslRedirect: form.elements.sslRedirect.checked,
     extraAnnotations,
@@ -219,7 +265,23 @@ function badge(text, tone) {
 }
 
 function defaultServicePort(route) {
-  return route.scheme === "https" ? 443 : 80;
+  return route.scheme === "https" ? Number(appConfig.defaults.servicePorts.https || 443) : Number(appConfig.defaults.servicePorts.http || 80);
+}
+
+function defaultScheme() {
+  return appConfig.defaults.scheme || "http";
+}
+
+function defaultPath() {
+  return appConfig.defaults.path || "/";
+}
+
+function defaultPathType() {
+  return appConfig.defaults.pathType || "Prefix";
+}
+
+function defaultIngressClassName() {
+  return appConfig.defaults.ingressClassName || "nginx";
 }
 
 function upstreamSummary(route) {
@@ -242,7 +304,11 @@ function upstreamSummary(route) {
 
 function syncServicePortWithScheme() {
   const current = form.elements.servicePort.value.trim();
-  if (current !== "" && current !== "80" && current !== "443") return;
+  const defaultPorts = [
+    String(appConfig.defaults.servicePorts.http || 80),
+    String(appConfig.defaults.servicePorts.https || 443),
+  ];
+  if (current !== "" && !defaultPorts.includes(current)) return;
   form.elements.servicePort.value = defaultServicePort({ scheme: form.elements.scheme.value });
 }
 
@@ -338,8 +404,17 @@ schemeFilter.addEventListener("change", renderRoutes);
 statusFilter.addEventListener("change", renderRoutes);
 form.elements.scheme.addEventListener("change", syncServicePortWithScheme);
 
-clearForm();
-loadRoutes().catch((error) => {
+async function init() {
+  try {
+    await loadConfig();
+  } catch (error) {
+    formMessage.textContent = `Using built-in defaults: ${error.message}`;
+  }
+  clearForm();
+  await loadRoutes();
+}
+
+init().catch((error) => {
   tableMessage.textContent = error.message;
   routesEl.innerHTML = '<tr><td colspan="4" class="empty">Unable to load hosts.</td></tr>';
 });

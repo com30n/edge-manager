@@ -7,6 +7,34 @@ image:
 
 targetNamespace: edge-proxy
 ingressClassName: nginx
+fieldManager: edge-manager
+
+managedLabels:
+  partOf: edge-proxy
+  managedBy: edge-manager
+
+defaults:
+  scheme: http
+  servicePorts:
+    http: 80
+    https: 443
+  path: /
+  pathType: Prefix
+  tls: true
+  sslRedirect: true
+
+endpointSlice:
+  addressType: IPv4
+
+externalDNS:
+  enabled: true
+  hostnameAnnotation: external-dns.alpha.kubernetes.io/hostname
+  defaultAnnotations: {}
+
+ingressController:
+  backendProtocolAnnotation: nginx.ingress.kubernetes.io/backend-protocol
+  sslRedirectAnnotation: nginx.ingress.kubernetes.io/ssl-redirect
+  defaultAnnotations: {}
 
 serviceAccount:
   create: true
@@ -24,7 +52,7 @@ service:
 ingress:
   enabled: false
   className: nginx
-  host: edge-manager.home.example.dev
+  host: edge-manager.example.com
   tls: true
   annotations: {}
 

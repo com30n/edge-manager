@@ -19,12 +19,50 @@ type ProxyService interface {
 	Delete(ctx context.Context, name string) error
 }
 
-func New(proxyService ProxyService, logger *slog.Logger) http.Handler {
+type ClientConfig struct {
+	Namespace     string                    `json:"namespace"`
+	Defaults      ClientDefaults            `json:"defaults"`
+	ExternalDNS   ClientExternalDNSConfig   `json:"externalDNS"`
+	Ingress       ClientIngressConfig       `json:"ingress"`
+	EndpointSlice ClientEndpointSliceConfig `json:"endpointSlice"`
+}
+
+type ClientDefaults struct {
+	Scheme           string `json:"scheme"`
+	IngressClassName string `json:"ingressClassName"`
+	ServicePorts     struct {
+		HTTP  int32 `json:"http"`
+		HTTPS int32 `json:"https"`
+	} `json:"servicePorts"`
+	Path        string `json:"path"`
+	PathType    string `json:"pathType"`
+	TLS         bool   `json:"tls"`
+	SSLRedirect bool   `json:"sslRedirect"`
+}
+
+type ClientExternalDNSConfig struct {
+	Enabled            bool              `json:"enabled"`
+	HostnameAnnotation string            `json:"hostnameAnnotation"`
+	DefaultAnnotations map[string]string `json:"defaultAnnotations"`
+}
+
+type ClientIngressConfig struct {
+	DefaultAnnotations        map[string]string `json:"defaultAnnotations"`
+	BackendProtocolAnnotation string            `json:"backendProtocolAnnotation"`
+	SSLRedirectAnnotation     string            `json:"sslRedirectAnnotation"`
+}
+
+type ClientEndpointSliceConfig struct {
+	AddressType string `json:"addressType"`
+}
+
+func New(proxyService ProxyService, clientConfig ClientConfig, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
-	app := &app{proxy: proxyService, logger: logger}
+	app := &app{proxy: proxyService, clientConfig: clientConfig, logger: logger}
 
 	static, _ := fs.Sub(staticFiles, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(static))))
+	mux.HandleFunc("GET /api/config", app.getConfig)
 	mux.HandleFunc("GET /api/hosts", app.listHosts)
 	mux.HandleFunc("POST /api/hosts", app.applyHost)
 	mux.HandleFunc("PUT /api/hosts/{name}", app.applyNamedHost)
@@ -35,8 +73,9 @@ func New(proxyService ProxyService, logger *slog.Logger) http.Handler {
 }
 
 type app struct {
-	proxy  ProxyService
-	logger *slog.Logger
+	proxy        ProxyService
+	clientConfig ClientConfig
+	logger       *slog.Logger
 }
 
 func (a *app) index(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +95,10 @@ func (a *app) listHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, routes)
+}
+
+func (a *app) getConfig(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, a.clientConfig)
 }
 
 func (a *app) applyHost(w http.ResponseWriter, r *http.Request) {

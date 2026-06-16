@@ -30,6 +30,40 @@ spec:
               value: {{ .Values.targetNamespace | quote }}
             - name: EDGE_INGRESS_CLASS
               value: {{ .Values.ingressClassName | quote }}
+            - name: EDGE_FIELD_MANAGER
+              value: {{ .Values.fieldManager | quote }}
+            - name: EDGE_LABEL_PART_OF
+              value: {{ .Values.managedLabels.partOf | quote }}
+            - name: EDGE_LABEL_MANAGED_BY
+              value: {{ .Values.managedLabels.managedBy | quote }}
+            - name: EDGE_DEFAULT_SCHEME
+              value: {{ .Values.defaults.scheme | quote }}
+            - name: EDGE_SERVICE_PORT_HTTP
+              value: {{ .Values.defaults.servicePorts.http | quote }}
+            - name: EDGE_SERVICE_PORT_HTTPS
+              value: {{ .Values.defaults.servicePorts.https | quote }}
+            - name: EDGE_DEFAULT_PATH
+              value: {{ .Values.defaults.path | quote }}
+            - name: EDGE_DEFAULT_PATH_TYPE
+              value: {{ .Values.defaults.pathType | quote }}
+            - name: EDGE_DEFAULT_TLS
+              value: {{ .Values.defaults.tls | quote }}
+            - name: EDGE_DEFAULT_SSL_REDIRECT
+              value: {{ .Values.defaults.sslRedirect | quote }}
+            - name: EDGE_ENDPOINT_SLICE_ADDRESS_TYPE
+              value: {{ .Values.endpointSlice.addressType | quote }}
+            - name: EDGE_EXTERNAL_DNS_ENABLED
+              value: {{ .Values.externalDNS.enabled | quote }}
+            - name: EDGE_EXTERNAL_DNS_HOSTNAME_ANNOTATION
+              value: {{ .Values.externalDNS.hostnameAnnotation | quote }}
+            - name: EDGE_EXTERNAL_DNS_DEFAULT_ANNOTATIONS
+              value: {{ .Values.externalDNS.defaultAnnotations | toJson | quote }}
+            - name: EDGE_INGRESS_DEFAULT_ANNOTATIONS
+              value: {{ .Values.ingressController.defaultAnnotations | toJson | quote }}
+            - name: EDGE_BACKEND_PROTOCOL_ANNOTATION
+              value: {{ .Values.ingressController.backendProtocolAnnotation | quote }}
+            - name: EDGE_SSL_REDIRECT_ANNOTATION
+              value: {{ .Values.ingressController.sslRedirectAnnotation | quote }}
           ports:
             - name: http
               containerPort: 8080

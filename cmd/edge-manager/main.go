@@ -26,14 +26,56 @@ func main() {
 	}
 
 	proxyService := proxy.NewService(client, proxy.Options{
-		Namespace:        cfg.Namespace,
-		IngressClassName: cfg.IngressClassName,
-		FieldManager:     cfg.FieldManager,
+		Namespace:                     cfg.Namespace,
+		IngressClassName:              cfg.IngressClassName,
+		FieldManager:                  cfg.FieldManager,
+		PartOfLabelValue:              cfg.PartOfLabelValue,
+		ManagedByLabelValue:           cfg.ManagedByLabelValue,
+		DefaultScheme:                 cfg.DefaultScheme,
+		HTTPServicePort:               cfg.HTTPServicePort,
+		HTTPSServicePort:              cfg.HTTPSServicePort,
+		DefaultPath:                   cfg.DefaultPath,
+		DefaultPathType:               cfg.DefaultPathType,
+		DefaultTLSDisabled:            !cfg.DefaultTLS,
+		DefaultSSLRedirectDisabled:    !cfg.DefaultSSLRedirect,
+		EndpointSliceAddressType:      cfg.EndpointSliceAddressType,
+		ExternalDNSDisabled:           !cfg.ExternalDNSEnabled,
+		ExternalDNSHostnameAnnotation: cfg.ExternalDNSHostnameAnnotation,
+		ExternalDNSDefaultAnnotations: cfg.ExternalDNSDefaultAnnotations,
+		IngressDefaultAnnotations:     cfg.IngressDefaultAnnotations,
+		BackendProtocolAnnotation:     cfg.BackendProtocolAnnotation,
+		SSLRedirectAnnotation:         cfg.SSLRedirectAnnotation,
 	})
+	clientConfig := server.ClientConfig{
+		Namespace: cfg.Namespace,
+		Defaults: server.ClientDefaults{
+			Scheme:           cfg.DefaultScheme,
+			IngressClassName: cfg.IngressClassName,
+			Path:             cfg.DefaultPath,
+			PathType:         cfg.DefaultPathType,
+			TLS:              cfg.DefaultTLS,
+			SSLRedirect:      cfg.DefaultSSLRedirect,
+		},
+		ExternalDNS: server.ClientExternalDNSConfig{
+			Enabled:            cfg.ExternalDNSEnabled,
+			HostnameAnnotation: cfg.ExternalDNSHostnameAnnotation,
+			DefaultAnnotations: cfg.ExternalDNSDefaultAnnotations,
+		},
+		Ingress: server.ClientIngressConfig{
+			DefaultAnnotations:        cfg.IngressDefaultAnnotations,
+			BackendProtocolAnnotation: cfg.BackendProtocolAnnotation,
+			SSLRedirectAnnotation:     cfg.SSLRedirectAnnotation,
+		},
+		EndpointSlice: server.ClientEndpointSliceConfig{
+			AddressType: cfg.EndpointSliceAddressType,
+		},
+	}
+	clientConfig.Defaults.ServicePorts.HTTP = cfg.HTTPServicePort
+	clientConfig.Defaults.ServicePorts.HTTPS = cfg.HTTPSServicePort
 
 	srv := &http.Server{
 		Addr:         cfg.Addr,
-		Handler:      server.New(proxyService, logger),
+		Handler:      server.New(proxyService, clientConfig, logger),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,

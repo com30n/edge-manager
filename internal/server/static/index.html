@@ -83,20 +83,20 @@
               <button id="reset-form" type="button" class="secondary">Clear</button>
             </div>
 
-            <div class="form-grid">
+            <div class="form-grid primary-fields">
               <label>
                 <span>Name</span>
-                <input name="name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" placeholder="ha" />
+                <input name="name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" placeholder="app" />
               </label>
 
               <label>
                 <span>Public host</span>
-                <input name="host" required placeholder="ha.home.example.dev" />
+                <input name="host" required placeholder="app.example.com" />
               </label>
 
               <label>
                 <span>Target IP</span>
-                <input name="targetIP" required placeholder="192.168.1.94" />
+                <input name="targetIP" required placeholder="192.0.2.10" />
               </label>
 
               <label>
@@ -124,6 +124,14 @@
                 <label>
                   <span>Path</span>
                   <input name="path" value="/" />
+                </label>
+                <label>
+                  <span>Path type</span>
+                  <select name="pathType">
+                    <option value="Prefix">Prefix</option>
+                    <option value="Exact">Exact</option>
+                    <option value="ImplementationSpecific">ImplementationSpecific</option>
+                  </select>
                 </label>
                 <label>
                   <span>Ingress class</span>

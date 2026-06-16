@@ -8,6 +8,7 @@ type HostRoute struct {
 	Scheme           string            `json:"scheme"`
 	ServicePort      int32             `json:"servicePort"`
 	Path             string            `json:"path"`
+	PathType         string            `json:"pathType"`
 	TLS              bool              `json:"tls"`
 	SSLRedirect      bool              `json:"sslRedirect"`
 	IngressClassName string            `json:"ingressClassName"`

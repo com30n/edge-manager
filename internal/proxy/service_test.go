@@ -34,12 +34,12 @@ func TestListMergesIngressServiceAndEndpointSlice(t *testing.T) {
 				Namespace: "edge-proxy",
 				Labels: map[string]string{
 					labelName:                    "ha",
-					labelPartOf:                  partOfValue,
+					labelPartOf:                  defaultPartOfLabelValue,
 					discoveryv1.LabelServiceName: "ha",
 				},
 			},
 			AddressType: discoveryv1.AddressTypeIPv4,
-			Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"192.168.1.94"}}},
+			Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"192.0.2.10"}}},
 			Ports:       []discoveryv1.EndpointPort{{Name: &portName, Port: &targetPort, Protocol: protocolPtr(corev1.ProtocolTCP)}},
 		},
 		&networkingv1.Ingress{
@@ -48,14 +48,14 @@ func TestListMergesIngressServiceAndEndpointSlice(t *testing.T) {
 				Namespace: "edge-proxy",
 				Labels:    routeLabels("ha"),
 				Annotations: map[string]string{
-					annotationHostname:    "ha.home.example.dev",
-					annotationSSLRedirect: "true",
+					defaultExternalDNSHostnameAnnotation: "test.example.dev",
+					defaultSSLRedirectAnnotation:         "true",
 				},
 			},
 			Spec: networkingv1.IngressSpec{
 				IngressClassName: stringPtr("nginx"),
 				Rules: []networkingv1.IngressRule{{
-					Host: "ha.home.example.dev",
+					Host: "test.example.dev",
 					IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
 						Paths: []networkingv1.HTTPIngressPath{{
 							Path:     "/",
@@ -63,7 +63,7 @@ func TestListMergesIngressServiceAndEndpointSlice(t *testing.T) {
 						}},
 					}},
 				}},
-				TLS: []networkingv1.IngressTLS{{Hosts: []string{"ha.home.example.dev"}}},
+				TLS: []networkingv1.IngressTLS{{Hosts: []string{"test.example.dev"}}},
 			},
 		},
 	)
@@ -77,7 +77,7 @@ func TestListMergesIngressServiceAndEndpointSlice(t *testing.T) {
 		t.Fatalf("expected one route, got %d", len(routes))
 	}
 	route := routes[0]
-	if route.Name != "ha" || route.Host != "ha.home.example.dev" || route.TargetIP != "192.168.1.94" {
+	if route.Name != "ha" || route.Host != "test.example.dev" || route.TargetIP != "192.0.2.10" {
 		t.Fatalf("unexpected route: %#v", route)
 	}
 	if route.TargetPort != 8123 || route.ServicePort != 80 || route.Scheme != "http" {
@@ -86,17 +86,19 @@ func TestListMergesIngressServiceAndEndpointSlice(t *testing.T) {
 }
 
 func TestValidateRejectsInvalidRoute(t *testing.T) {
+	service := NewService(fake.NewSimpleClientset(), Options{Namespace: "edge-proxy", IngressClassName: "nginx"})
 	route := HostRoute{
 		Name:             "Bad_Name",
-		Host:             "https://ha.home.example.dev",
-		TargetIP:         "192.168.1.94",
+		Host:             "https://test.example.dev",
+		TargetIP:         "192.0.2.10",
 		TargetPort:       8123,
 		ServicePort:      80,
 		Scheme:           "http",
 		Path:             "/",
+		PathType:         "Prefix",
 		IngressClassName: "nginx",
 	}
-	if err := validate(route); err == nil {
+	if err := service.validate(route); err == nil {
 		t.Fatal("expected invalid route error")
 	}
 }
@@ -115,10 +117,73 @@ func TestWithDefaultsSetsServicePortFromScheme(t *testing.T) {
 	}
 }
 
+func TestApplyUsesConfiguredDefaultsAndAnnotations(t *testing.T) {
+	service := NewService(fake.NewSimpleClientset(), Options{
+		Namespace:                     "edge-proxy",
+		IngressClassName:              "traefik",
+		FieldManager:                  "edge-manager-test",
+		PartOfLabelValue:              "custom-edge",
+		ManagedByLabelValue:           "custom-manager",
+		DefaultScheme:                 "https",
+		HTTPServicePort:               8080,
+		HTTPSServicePort:              8443,
+		DefaultPath:                   "/app",
+		DefaultPathType:               "Exact",
+		ExternalDNSHostnameAnnotation: "dns.example.io/hostname",
+		ExternalDNSDefaultAnnotations: map[string]string{"dns.example.io/ttl": "60"},
+		IngressDefaultAnnotations:     map[string]string{"cert-manager.io/cluster-issuer": "internal"},
+		BackendProtocolAnnotation:     "proxy.example.io/backend-protocol",
+		SSLRedirectAnnotation:         "proxy.example.io/ssl-redirect",
+	})
+
+	route := service.withDefaults(HostRoute{
+		Name:       "app",
+		Host:       "app.example.com",
+		TargetIP:   "192.0.2.10",
+		TargetPort: 9443,
+		TLS:        true,
+	})
+	if err := service.validate(route); err != nil {
+		t.Fatal(err)
+	}
+	if route.ServicePort != 8443 || route.Scheme != "https" || route.Path != "/app" || route.PathType != "Exact" {
+		t.Fatalf("defaults were not applied: %#v", route)
+	}
+
+	serviceApply := service.serviceApply(route)
+	if serviceApply.Labels[labelPartOf] != "custom-edge" || serviceApply.Labels[labelManagedBy] != "custom-manager" {
+		t.Fatalf("unexpected service labels: %#v", serviceApply.Labels)
+	}
+
+	ingress := service.ingressApply(route)
+	if ingress.Spec.IngressClassName == nil || *ingress.Spec.IngressClassName != "traefik" {
+		t.Fatalf("unexpected ingress class: %#v", ingress.Spec.IngressClassName)
+	}
+	if ingress.Labels[labelPartOf] != "custom-edge" || ingress.Labels[labelManagedBy] != "custom-manager" {
+		t.Fatalf("unexpected labels: %#v", ingress.Labels)
+	}
+	if ingress.Annotations["dns.example.io/hostname"] != "app.example.com" ||
+		ingress.Annotations["dns.example.io/ttl"] != "60" ||
+		ingress.Annotations["cert-manager.io/cluster-issuer"] != "internal" ||
+		ingress.Annotations["proxy.example.io/backend-protocol"] != "HTTPS" ||
+		ingress.Annotations["proxy.example.io/ssl-redirect"] != "false" {
+		t.Fatalf("unexpected annotations: %#v", ingress.Annotations)
+	}
+	path := ingress.Spec.Rules[0].HTTP.Paths[0]
+	if path.Path == nil || *path.Path != "/app" || path.PathType == nil || *path.PathType != networkingv1.PathTypeExact {
+		t.Fatalf("unexpected path: %#v", path)
+	}
+
+	endpointSlice := service.endpointSliceApply(route)
+	if endpointSlice.AddressType == nil || *endpointSlice.AddressType != discoveryv1.AddressTypeIPv4 {
+		t.Fatalf("unexpected address type: %#v", endpointSlice.AddressType)
+	}
+}
+
 func routeLabels(name string) map[string]string {
 	return map[string]string{
 		labelName:   name,
-		labelPartOf: partOfValue,
+		labelPartOf: defaultPartOfLabelValue,
 	}
 }
 
