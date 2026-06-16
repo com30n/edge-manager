@@ -151,10 +151,17 @@ For private zones or internal-only hosts, prefer DNS-01 or an internal CA. Edge 
 
 ## Install Edge Manager
 
-Create the namespace where managed route objects will live:
+Before installing, choose:
+
+- `targetNamespace`: namespace where Edge Manager will create managed `Ingress`, `Service`, and `EndpointSlice` objects.
+- `ingressClassName`: default ingress class for generated proxy records, for example `nginx` or `traefik`.
+- `ingress.host`: DNS name for the Edge Manager UI itself.
+- Optional default annotations for ExternalDNS, cert-manager, and your ingress controller.
+
+Create the namespace where managed route objects will live. The Helm chart creates the application namespace, but it does not create `targetNamespace`:
 
 ```sh
-kubectl create namespace edge-proxy
+kubectl create namespace edge-proxy --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 Create `edge-manager-values.yaml`:
@@ -194,17 +201,35 @@ ingress:
     cert-manager.io/cluster-issuer: letsencrypt-staging
 ```
 
-Install a released OCI chart. Replace `<owner>` and the version with the GitHub repository owner and release you want:
+Remove the cert-manager annotations and set `tls: false` if your cluster does not issue certificates yet.
+
+Install the released OCI Helm chart:
 
 ```sh
-helm upgrade --install edge-manager oci://ghcr.io/<owner>/charts/edge-manager \
+helm upgrade --install edge-manager oci://ghcr.io/com30n/charts/edge-manager \
   --version 0.1.0 \
   --namespace edge-manager \
   --create-namespace \
   -f edge-manager-values.yaml
 ```
 
-The released chart already defaults to the matching published image, for example `ghcr.io/<owner>/edge-manager:0.1.0`. Override `image.repository` and `image.tag` only when testing a fork or a custom development build. The chart creates a `Role` in `targetNamespace` for `services`, `ingresses`, and `endpointslices`, plus a `RoleBinding` to the Edge Manager service account.
+Replace `0.1.0` with the version from the GitHub release you want to install. To inspect all chart values before installing:
+
+```sh
+helm show values oci://ghcr.io/com30n/charts/edge-manager --version 0.1.0
+```
+
+The released chart already defaults to the matching published image, for example `ghcr.io/com30n/edge-manager:0.1.0`. Override `image.repository` and `image.tag` only when testing a fork or a custom development build. The chart creates a `Role` in `targetNamespace` for `services`, `ingresses`, and `endpointslices`, plus a `RoleBinding` to the Edge Manager service account.
+
+For a fork, publish your own image and chart, then install from that owner instead:
+
+```sh
+helm upgrade --install edge-manager oci://ghcr.io/<owner>/charts/edge-manager \
+  --version <version> \
+  --namespace edge-manager \
+  --create-namespace \
+  -f edge-manager-values.yaml
+```
 
 If Helm returns `403 denied` while pulling from GHCR, check that both packages are public in GitHub Packages: `edge-manager` and `charts/edge-manager`. GHCR creates new packages as private by default. If the packages are public but your workstation still fails, clear stale registry credentials with `helm registry logout ghcr.io` or retry with a clean Helm registry config before reporting a chart issue.
 
@@ -268,12 +293,12 @@ Equivalent environment variables are set in `charts/edge-manager/templates/deplo
 
 Releases are cut from SemVer tags such as `v0.1.0`. The `Release` GitHub Action publishes:
 
-- container image: `ghcr.io/<owner>/edge-manager:<version>`;
+- container image: `ghcr.io/com30n/edge-manager:<version>`;
 - stable image aliases: `<major>.<minor>` and `latest`; `<major>` starts at `1.0.0`;
-- Helm chart: `oci://ghcr.io/<owner>/charts/edge-manager --version <version>`;
+- Helm chart: `oci://ghcr.io/com30n/charts/edge-manager --version <version>`;
 - GitHub Release notes extracted from `CHANGELOG.md`.
 
-Use Conventional Commits and update `CHANGELOG.md` with `git-cliff` before tagging. See `docs/release.md` for the full release checklist.
+Forks publish packages under their own GitHub owner. Use Conventional Commits and update `CHANGELOG.md` with `git-cliff` before tagging. See `docs/release.md` for the full release checklist.
 
 ## References
 
