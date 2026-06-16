@@ -206,6 +206,8 @@ helm upgrade --install edge-manager oci://ghcr.io/<owner>/charts/edge-manager \
 
 The released chart already defaults to the matching published image, for example `ghcr.io/<owner>/edge-manager:0.1.0`. Override `image.repository` and `image.tag` only when testing a fork or a custom development build. The chart creates a `Role` in `targetNamespace` for `services`, `ingresses`, and `endpointslices`, plus a `RoleBinding` to the Edge Manager service account.
 
+If Helm returns `403 denied` while pulling from GHCR, check that both packages are public in GitHub Packages: `edge-manager` and `charts/edge-manager`. GHCR creates new packages as private by default. If the packages are public but your workstation still fails, clear stale registry credentials with `helm registry logout ghcr.io` or retry with a clean Helm registry config before reporting a chart issue.
+
 ## Verify
 
 ```sh

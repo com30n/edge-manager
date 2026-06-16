@@ -21,7 +21,6 @@ Before each release, update `CHANGELOG.md` from conventional commits:
 git cliff --unreleased --tag v0.2.0 --prepend CHANGELOG.md
 ```
 
-Review and edit the generated text so it is understandable to users. Keep an `## [Unreleased]` section at the top for work that has not shipped yet.
 Review and edit the generated text so it is understandable to users. Use `git cliff --unreleased` to preview pending changes; keep committed `CHANGELOG.md` focused on released versions.
 
 ## Cutting a Release
@@ -46,7 +45,7 @@ Review and edit the generated text so it is understandable to users. Use `git cl
 
 Pre-release tags such as `v0.2.0-rc.1` publish only the exact image/chart tag. Stable tags also publish `MAJOR.MINOR` and `latest`; `MAJOR` is published only for `1.0.0` and later.
 
-After the first GHCR publish, check package visibility in GitHub Packages and make the image and chart public if this repository is open source.
+After the first GHCR publish, check package visibility in GitHub Packages and make the image and chart public if this repository is open source. Both `edge-manager` and `charts/edge-manager` must be public for anonymous image and chart pulls.
 
 ## Published Artifacts
 
