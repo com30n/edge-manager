@@ -9,6 +9,19 @@ targetNamespace: edge-proxy
 ingressClassName: nginx
 fieldManager: edge-manager
 
+routing:
+  ingress:
+    enabled: true
+  gateway:
+    enabled: false
+    parentRefs: []
+    # - name: edge-gateway
+    #   namespace: gateway-system
+    #   sectionName: http
+
+readOnly:
+  enabled: true
+
 managedLabels:
   partOf: edge-proxy
   managedBy: edge-manager

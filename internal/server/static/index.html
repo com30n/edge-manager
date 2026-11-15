@@ -11,7 +11,7 @@
       <header class="topbar">
         <div>
           <h1>Edge Proxy Manager</h1>
-          <p>Ingress, Service, and EndpointSlice control for <strong>edge-proxy</strong>.</p>
+          <p>Ingress, Gateway API, Service, and EndpointSlice control for <strong id="managed-namespace">edge-proxy</strong>.</p>
         </div>
         <div class="topbar-actions">
           <button id="refresh" type="button" class="secondary">Refresh</button>
@@ -20,58 +20,71 @@
       </header>
 
       <section class="workspace">
-        <section class="panel table-panel" aria-labelledby="hosts-title">
-          <div class="panel-heading">
-            <div>
-              <h2 id="hosts-title">Hosts</h2>
-              <span id="count" class="muted">Loading records...</span>
+        <div class="content-stack">
+          <section class="panel table-panel" aria-labelledby="hosts-title">
+            <div class="panel-heading">
+              <div>
+                <h2 id="hosts-title">Hosts</h2>
+                <span id="count" class="muted">Loading records...</span>
+              </div>
+              <div id="table-message" class="table-message" role="status"></div>
             </div>
-            <div id="table-message" class="table-message" role="status"></div>
-          </div>
 
-          <div class="toolbar">
-            <label class="search-field" for="search">
-              <span>Search</span>
-              <input id="search" type="search" placeholder="name, host, target IP" autocomplete="off" />
-            </label>
-            <label for="scheme-filter">
-              <span>Upstream scheme</span>
-              <select id="scheme-filter">
-                <option value="all">All schemes</option>
-                <option value="http">HTTP</option>
-                <option value="https">HTTPS</option>
-              </select>
-            </label>
-            <label for="status-filter">
-              <span>Route type</span>
-              <select id="status-filter">
-                <option value="all">All routes</option>
-                <option value="ingress">Public host</option>
-                <option value="service-only">Service only</option>
-              </select>
-            </label>
-          </div>
+            <div class="toolbar">
+              <label class="search-field" for="search">
+                <span>Search</span>
+                <input id="search" type="search" placeholder="name, host, target IP" autocomplete="off" />
+              </label>
+              <label for="scheme-filter">
+                <span>Upstream scheme</span>
+                <select id="scheme-filter">
+                  <option value="all">All schemes</option>
+                  <option value="http">HTTP</option>
+                  <option value="https">HTTPS</option>
+                </select>
+              </label>
+              <label for="status-filter">
+                <span>Route provider</span>
+                <select id="status-filter">
+                  <option value="all">All providers</option>
+                  <option value="ingress">Ingress</option>
+                  <option value="gateway">Gateway API</option>
+                </select>
+              </label>
+            </div>
 
-          <div class="table-wrap">
-            <table>
-              <colgroup>
-                <col class="route-col" />
-                <col class="upstream-col" />
-                <col class="kube-col" />
-                <col class="actions-col" />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>Route</th>
-                  <th>Upstream</th>
-                  <th>Cluster objects</th>
-                  <th class="actions-col">Actions</th>
-                </tr>
-              </thead>
-              <tbody id="routes"></tbody>
-            </table>
-          </div>
-        </section>
+            <div class="table-wrap">
+              <table>
+                <colgroup>
+                  <col class="route-col" />
+                  <col class="upstream-col" />
+                  <col class="kube-col" />
+                  <col class="actions-col" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Route</th>
+                    <th>Upstream</th>
+                    <th>Cluster objects</th>
+                    <th class="actions-col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="routes"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel readonly-panel" aria-labelledby="readonly-title" hidden>
+            <div class="panel-heading">
+              <div>
+                <h2 id="readonly-title">Other namespaces</h2>
+                <span id="readonly-count" class="muted">Read-only routes outside the managed namespace.</span>
+              </div>
+              <div id="readonly-message" class="table-message" role="status"></div>
+            </div>
+            <div id="readonly-namespaces" class="readonly-namespaces"></div>
+          </section>
+        </div>
 
         <aside class="panel inspector" aria-labelledby="form-title">
           <form id="route-form">
@@ -87,6 +100,14 @@
               <label>
                 <span>Name</span>
                 <input name="name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" placeholder="app" />
+              </label>
+
+              <label>
+                <span>Route provider</span>
+                <select name="routeType">
+                  <option value="ingress">Ingress</option>
+                  <option value="gateway">Gateway API</option>
+                </select>
               </label>
 
               <label>
@@ -119,7 +140,7 @@
             </div>
 
             <details class="advanced">
-              <summary>Advanced ingress options</summary>
+              <summary>Route options</summary>
               <div class="form-grid">
                 <label>
                   <span>Path</span>
@@ -133,12 +154,16 @@
                     <option value="ImplementationSpecific">ImplementationSpecific</option>
                   </select>
                 </label>
-                <label>
+                <label class="ingress-only">
                   <span>Ingress class</span>
                   <input name="ingressClassName" value="nginx" />
                 </label>
+                <label class="gateway-only">
+                  <span>Gateway</span>
+                  <select name="gatewayParentRef"></select>
+                </label>
               </div>
-              <div class="checks">
+              <div class="checks ingress-only">
                 <label><input name="tls" type="checkbox" checked /> TLS host entry</label>
                 <label><input name="sslRedirect" type="checkbox" checked /> SSL redirect</label>
               </div>

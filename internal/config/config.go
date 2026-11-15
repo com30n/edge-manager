@@ -4,11 +4,16 @@ import (
 	"encoding/json"
 	"os"
 	"strconv"
+	"strings"
 )
 
 type Config struct {
 	Addr                          string
 	Namespace                     string
+	IngressRoutesEnabled          bool
+	GatewayRoutesEnabled          bool
+	GatewayParentRefs             []GatewayParentRef
+	ReadOnlyEnabled               bool
 	IngressClassName              string
 	FieldManager                  string
 	PartOfLabelValue              string
@@ -29,10 +34,20 @@ type Config struct {
 	SSLRedirectAnnotation         string
 }
 
+type GatewayParentRef struct {
+	Name        string `json:"name"`
+	Namespace   string `json:"namespace,omitempty"`
+	SectionName string `json:"sectionName,omitempty"`
+}
+
 func Load() Config {
 	return Config{
 		Addr:                          env("EDGE_ADDR", ":8080"),
 		Namespace:                     env("EDGE_NAMESPACE", "edge-proxy"),
+		IngressRoutesEnabled:          boolEnv("EDGE_INGRESS_ROUTES_ENABLED", true),
+		GatewayRoutesEnabled:          boolEnv("EDGE_GATEWAY_ROUTES_ENABLED", false),
+		GatewayParentRefs:             gatewayParentRefsEnv("EDGE_GATEWAY_PARENT_REFS"),
+		ReadOnlyEnabled:               boolEnv("EDGE_READ_ONLY_ENABLED", true),
 		IngressClassName:              env("EDGE_INGRESS_CLASS", "nginx"),
 		FieldManager:                  env("EDGE_FIELD_MANAGER", "edge-manager"),
 		PartOfLabelValue:              env("EDGE_LABEL_PART_OF", "edge-proxy"),
@@ -79,6 +94,32 @@ func boolEnv(key string, fallback bool) bool {
 		return fallback
 	}
 	return parsed
+}
+
+func gatewayParentRefsEnv(key string) []GatewayParentRef {
+	value := os.Getenv(key)
+	if value == "" {
+		return nil
+	}
+	var refs []GatewayParentRef
+	if err := json.Unmarshal([]byte(value), &refs); err != nil {
+		return nil
+	}
+	cleaned := make([]GatewayParentRef, 0, len(refs))
+	for _, ref := range refs {
+		ref.Name = envTrim(ref.Name)
+		ref.Namespace = envTrim(ref.Namespace)
+		ref.SectionName = envTrim(ref.SectionName)
+		if ref.Name == "" {
+			continue
+		}
+		cleaned = append(cleaned, ref)
+	}
+	return cleaned
+}
+
+func envTrim(value string) string {
+	return strings.TrimSpace(value)
 }
 
 func int32Env(key string, fallback int32) int32 {

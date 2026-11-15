@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/fake"
+	gatewayfake "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned/fake"
 )
 
 func TestListMergesIngressServiceAndEndpointSlice(t *testing.T) {
@@ -19,7 +20,7 @@ func TestListMergesIngressServiceAndEndpointSlice(t *testing.T) {
 		&corev1.Service{
 			ObjectMeta: metav1.ObjectMeta{Name: "ha", Namespace: "edge-proxy", Labels: routeLabels("ha")},
 			Spec: corev1.ServiceSpec{
-				ClusterIP: "10.0.0.10",
+				ClusterIP: "192.0.2.11",
 				Ports: []corev1.ServicePort{{
 					Name:       portName,
 					Port:       80,
@@ -68,7 +69,7 @@ func TestListMergesIngressServiceAndEndpointSlice(t *testing.T) {
 		},
 	)
 
-	service := NewService(client, Options{Namespace: "edge-proxy", IngressClassName: "nginx"})
+	service := newTestService(client, Options{Namespace: "edge-proxy", IngressClassName: "nginx"})
 	routes, err := service.List(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +87,7 @@ func TestListMergesIngressServiceAndEndpointSlice(t *testing.T) {
 }
 
 func TestValidateRejectsInvalidRoute(t *testing.T) {
-	service := NewService(fake.NewSimpleClientset(), Options{Namespace: "edge-proxy", IngressClassName: "nginx"})
+	service := newTestService(fake.NewSimpleClientset(), Options{Namespace: "edge-proxy", IngressClassName: "nginx"})
 	route := HostRoute{
 		Name:             "Bad_Name",
 		Host:             "https://test.example.dev",
@@ -104,7 +105,7 @@ func TestValidateRejectsInvalidRoute(t *testing.T) {
 }
 
 func TestWithDefaultsSetsServicePortFromScheme(t *testing.T) {
-	service := NewService(fake.NewSimpleClientset(), Options{Namespace: "edge-proxy", IngressClassName: "nginx"})
+	service := newTestService(fake.NewSimpleClientset(), Options{Namespace: "edge-proxy", IngressClassName: "nginx"})
 
 	httpRoute := service.withDefaults(HostRoute{Name: "ha", Scheme: "http"})
 	if httpRoute.ServicePort != 80 {
@@ -118,7 +119,7 @@ func TestWithDefaultsSetsServicePortFromScheme(t *testing.T) {
 }
 
 func TestApplyUsesConfiguredDefaultsAndAnnotations(t *testing.T) {
-	service := NewService(fake.NewSimpleClientset(), Options{
+	service := newTestService(fake.NewSimpleClientset(), Options{
 		Namespace:                     "edge-proxy",
 		IngressClassName:              "traefik",
 		FieldManager:                  "edge-manager-test",
@@ -154,6 +155,9 @@ func TestApplyUsesConfiguredDefaultsAndAnnotations(t *testing.T) {
 	if serviceApply.Labels[labelPartOf] != "custom-edge" || serviceApply.Labels[labelManagedBy] != "custom-manager" {
 		t.Fatalf("unexpected service labels: %#v", serviceApply.Labels)
 	}
+	if serviceApply.Annotations[annotationManagedBy] != "custom-manager" {
+		t.Fatalf("expected service managed annotation, got %#v", serviceApply.Annotations)
+	}
 
 	ingress := service.ingressApply(route)
 	if ingress.Spec.IngressClassName == nil || *ingress.Spec.IngressClassName != "traefik" {
@@ -163,6 +167,7 @@ func TestApplyUsesConfiguredDefaultsAndAnnotations(t *testing.T) {
 		t.Fatalf("unexpected labels: %#v", ingress.Labels)
 	}
 	if ingress.Annotations["dns.example.io/hostname"] != "app.example.com" ||
+		ingress.Annotations[annotationManagedBy] != "custom-manager" ||
 		ingress.Annotations["dns.example.io/ttl"] != "60" ||
 		ingress.Annotations["cert-manager.io/cluster-issuer"] != "internal" ||
 		ingress.Annotations["proxy.example.io/backend-protocol"] != "HTTPS" ||
@@ -178,6 +183,85 @@ func TestApplyUsesConfiguredDefaultsAndAnnotations(t *testing.T) {
 	if endpointSlice.AddressType == nil || *endpointSlice.AddressType != discoveryv1.AddressTypeIPv4 {
 		t.Fatalf("unexpected address type: %#v", endpointSlice.AddressType)
 	}
+	if endpointSlice.Annotations[annotationManagedBy] != "custom-manager" {
+		t.Fatalf("expected endpointslice managed annotation, got %#v", endpointSlice.Annotations)
+	}
+}
+
+func TestGatewayRouteApplyUsesConfiguredParentRef(t *testing.T) {
+	service := newTestService(fake.NewSimpleClientset(), Options{
+		Namespace:            "edge-proxy",
+		IngressRoutesEnabled: false,
+		GatewayRoutesEnabled: true,
+		GatewayParentRefs: []GatewayParentRef{{
+			Name:        "edge-gateway",
+			Namespace:   "gateway-system",
+			SectionName: "https",
+		}},
+	})
+
+	route := service.withDefaults(HostRoute{
+		Name:       "app",
+		Host:       "app.example.com",
+		TargetIP:   "192.0.2.10",
+		TargetPort: 8080,
+	})
+	if err := service.validate(route); err != nil {
+		t.Fatal(err)
+	}
+	if route.RouteType != routeTypeGateway {
+		t.Fatalf("expected gateway route type, got %#v", route)
+	}
+
+	httpRoute := service.httpRouteApply(route)
+	if httpRoute.Annotations[annotationManagedBy] != defaultManagedByLabelValue {
+		t.Fatalf("expected httproute managed annotation, got %#v", httpRoute.Annotations)
+	}
+	if len(httpRoute.Spec.Hostnames) != 1 || httpRoute.Spec.Hostnames[0] != "app.example.com" {
+		t.Fatalf("unexpected hostnames: %#v", httpRoute.Spec.Hostnames)
+	}
+	parent := httpRoute.Spec.ParentRefs[0]
+	if parent.Name == nil || *parent.Name != "edge-gateway" || parent.Namespace == nil || *parent.Namespace != "gateway-system" || parent.SectionName == nil || *parent.SectionName != "https" {
+		t.Fatalf("unexpected parent ref: %#v", parent)
+	}
+	backend := httpRoute.Spec.Rules[0].BackendRefs[0]
+	if backend.Name == nil || *backend.Name != "app" || backend.Port == nil || *backend.Port != 80 {
+		t.Fatalf("unexpected backend ref: %#v", backend)
+	}
+}
+
+func TestListReadOnlyIncludesSingleRouteNamespaces(t *testing.T) {
+	client := fake.NewSimpleClientset(
+		&networkingv1.Ingress{
+			ObjectMeta: metav1.ObjectMeta{Name: "books", Namespace: "audiobookshelf"},
+			Spec: networkingv1.IngressSpec{
+				IngressClassName: stringPtr("nginx"),
+				Rules: []networkingv1.IngressRule{{
+					Host: "books.example.com",
+				}},
+			},
+		},
+		&networkingv1.Ingress{
+			ObjectMeta: metav1.ObjectMeta{Name: "managed", Namespace: "edge-proxy", Labels: routeLabels("managed")},
+			Spec:       networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{{Host: "managed.example.com"}}},
+		},
+	)
+	service := newTestService(client, Options{Namespace: "edge-proxy", ReadOnlyEnabled: true})
+
+	snapshots, err := service.ListReadOnly(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) != 1 {
+		t.Fatalf("expected one read-only namespace, got %#v", snapshots)
+	}
+	if snapshots[0].Namespace != "audiobookshelf" || len(snapshots[0].Routes) != 1 || snapshots[0].Routes[0].Name != "books" {
+		t.Fatalf("unexpected snapshots: %#v", snapshots)
+	}
+}
+
+func newTestService(client *fake.Clientset, opts Options) *Service {
+	return NewService(client, gatewayfake.NewSimpleClientset(), opts)
 }
 
 func routeLabels(name string) map[string]string {

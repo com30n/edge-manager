@@ -28,6 +28,14 @@ spec:
               value: ":8080"
             - name: EDGE_NAMESPACE
               value: {{ .Values.targetNamespace | quote }}
+            - name: EDGE_INGRESS_ROUTES_ENABLED
+              value: {{ .Values.routing.ingress.enabled | quote }}
+            - name: EDGE_GATEWAY_ROUTES_ENABLED
+              value: {{ .Values.routing.gateway.enabled | quote }}
+            - name: EDGE_GATEWAY_PARENT_REFS
+              value: {{ .Values.routing.gateway.parentRefs | toJson | quote }}
+            - name: EDGE_READ_ONLY_ENABLED
+              value: {{ .Values.readOnly.enabled | quote }}
             - name: EDGE_INGRESS_CLASS
               value: {{ .Values.ingressClassName | quote }}
             - name: EDGE_FIELD_MANAGER

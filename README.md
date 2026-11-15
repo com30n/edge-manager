@@ -1,24 +1,25 @@
 # Edge Manager
 
-Edge Manager is a Kubernetes-native replacement for small reverse proxy managers. Instead of storing proxy records in a standalone application, it creates ordinary Kubernetes `Ingress`, selector-less `Service`, and `EndpointSlice` objects. Your ingress controller routes traffic, ExternalDNS creates DNS records, and cert-manager or your ingress controller can handle TLS certificates.
+Edge Manager is a Kubernetes-native replacement for small reverse proxy managers. Instead of storing proxy records in a standalone application, it creates ordinary Kubernetes `Ingress` or Gateway API `HTTPRoute`, selector-less `Service`, and `EndpointSlice` objects. Your ingress or gateway controller routes traffic, ExternalDNS creates DNS records, and cert-manager or your controller can handle TLS certificates.
 
 This is useful for homelab and internal-platform setups where the upstream service already exists on a LAN or another reachable network address, but you want DNS, routing, and ownership to stay visible in Kubernetes.
 
 ## How It Works
 
-For every host entry, Edge Manager applies three objects in `targetNamespace`:
+For every host entry, Edge Manager applies these objects in `targetNamespace`:
 
-- `Ingress`: public host, path, ingress class, TLS flag, and annotations.
-- `Service`: stable in-cluster backend referenced by the Ingress.
+- `Ingress` or `HTTPRoute`: public host, path, routing provider, and annotations.
+- `Service`: stable in-cluster backend referenced by the route object.
 - `EndpointSlice`: manually points the Service at the target IP and port.
 
-The web UI and JSON API manage only objects with the configured ownership labels. Existing user-managed Kubernetes objects are left alone.
+The web UI and JSON API manage only objects with the configured ownership labels and the `managed-by: edge-manager` annotation. Existing user-managed Kubernetes objects are left alone.
 
 ## Requirements
 
 - Kubernetes cluster with `networking.k8s.io/v1` Ingress and EndpointSlice support.
 - `kubectl` and Helm 3.
 - An ingress controller, for example ingress-nginx, Traefik, HAProxy, or another controller that supports Kubernetes Ingress.
+- Optional: Gateway API CRDs and a gateway controller if you want to create `HTTPRoute` records.
 - ExternalDNS configured for your DNS provider, such as Cloudflare, Route53, RFC2136, Pi-hole, or an AdGuard Home webhook provider.
 - Optional: cert-manager, if you want Kubernetes-managed certificates.
 
@@ -47,6 +48,16 @@ kubectl get service ingress-nginx-controller --namespace ingress-nginx
 ```
 
 Record the external IP or hostname of the controller. Your DNS records should point there.
+
+### Gateway API
+
+Gateway API routing is optional. Install the Gateway API CRDs and a compatible gateway controller before enabling `routing.gateway.enabled`. For example, Gateway API CRDs can be installed from the upstream release bundle:
+
+```sh
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.4.1/standard-install.yaml
+```
+
+Then create or reuse a `Gateway` object and pass it through `routing.gateway.parentRefs`.
 
 ### ExternalDNS
 
@@ -110,6 +121,8 @@ helm upgrade --install external-dns external-dns/external-dns \
 
 For AdGuard Home, use an ExternalDNS provider or webhook that supports it, then keep `sources: [ingress]` and set `domainFilters` to the zone Edge Manager will manage.
 
+If you use Gateway API routes, configure ExternalDNS with the Gateway API sources supported by your provider/version, for example `gateway-httproute`.
+
 ### cert-manager
 
 Install cert-manager:
@@ -155,6 +168,8 @@ Before installing, choose:
 
 - `targetNamespace`: namespace where Edge Manager will create managed `Ingress`, `Service`, and `EndpointSlice` objects.
 - `ingressClassName`: default ingress class for generated proxy records, for example `nginx` or `traefik`.
+- Whether records should use Ingress, Gateway API, or both.
+- Gateway parent references if Gateway API routing is enabled.
 - `ingress.host`: DNS name for the Edge Manager UI itself.
 - Optional default annotations for ExternalDNS, cert-manager, and your ingress controller.
 
@@ -169,6 +184,19 @@ Create `edge-manager-values.yaml`:
 ```yaml
 targetNamespace: edge-proxy
 ingressClassName: nginx
+
+routing:
+  ingress:
+    enabled: true
+  gateway:
+    enabled: false
+    parentRefs: []
+    # - name: edge-gateway
+    #   namespace: gateway-system
+    #   sectionName: http
+
+readOnly:
+  enabled: true
 
 defaults:
   scheme: http
@@ -219,7 +247,7 @@ Replace `0.1.0` with the version from the GitHub release you want to install. To
 helm show values oci://ghcr.io/com30n/charts/edge-manager --version 0.1.0
 ```
 
-The released chart already defaults to the matching published image, for example `ghcr.io/com30n/edge-manager:0.1.0`. Override `image.repository` and `image.tag` only when testing a fork or a custom development build. The chart creates a `Role` in `targetNamespace` for `services`, `ingresses`, and `endpointslices`, plus a `RoleBinding` to the Edge Manager service account.
+The released chart already defaults to the matching published image, for example `ghcr.io/com30n/edge-manager:0.1.0`. Override `image.repository` and `image.tag` only when testing a fork or a custom development build. The chart creates a `Role` in `targetNamespace` for `services`, `endpointslices`, enabled route providers, plus a `RoleBinding` to the Edge Manager service account. When `readOnly.enabled` is true, it also creates cluster-wide read-only permissions for viewing unmanaged route objects grouped by namespace in the UI.
 
 For a fork, publish your own image and chart, then install from that owner instead:
 
@@ -238,6 +266,8 @@ If Helm returns `403 denied` while pulling from GHCR, check that both packages a
 ```sh
 kubectl -n edge-manager rollout status deployment/edge-manager
 kubectl -n edge-proxy get ingress,service,endpointslice
+# If Gateway API routing is enabled:
+kubectl -n edge-proxy get httproute,service,endpointslice
 kubectl -n external-dns logs deploy/external-dns --tail=100
 ```
 
@@ -245,6 +275,8 @@ Open `https://edge-manager.example.com`, create a route named `app-example-com` 
 
 ```sh
 kubectl -n edge-proxy get ingress app-example-com -o yaml
+# Or, for Gateway API records:
+kubectl -n edge-proxy get httproute app-example-com -o yaml
 dig +short app.example.com
 ```
 
@@ -269,22 +301,27 @@ go test ./...
 ## API
 
 - `GET /api/hosts` lists managed routes.
+- `GET /api/read-only` lists unmanaged Ingress/HTTPRoute objects outside `targetNamespace`, grouped by namespace.
 - `GET /api/config` returns UI defaults from environment or Helm values.
 - `POST /api/hosts` creates or updates a route.
 - `PUT /api/hosts/{name}` creates or updates a named route.
-- `DELETE /api/hosts/{name}` removes the managed `Ingress`, `Service`, and matching `EndpointSlice`.
+- `DELETE /api/hosts/{name}` removes the managed public route object, `Service`, and matching `EndpointSlice`.
 
 ## Configuration
 
 Most runtime settings are exposed as Helm values:
 
 - `targetNamespace`: namespace for generated route objects.
+- `routing.ingress.enabled`: enables Ingress-backed records.
+- `routing.gateway.enabled`: enables Gateway API `HTTPRoute` records.
+- `routing.gateway.parentRefs`: Gateway parent references users can select in the UI.
+- `readOnly.enabled`: enables read-only namespace overview for unmanaged route objects.
 - `ingressClassName`: default class for generated route Ingresses.
 - `defaults.*`: UI and API defaults for scheme, ports, path, path type, TLS, and redirects.
 - `externalDNS.*`: hostname annotation and default ExternalDNS annotations.
 - `ingressController.*`: backend protocol, redirect, and controller-specific annotations.
 - `endpointSlice.addressType`: usually `IPv4`, or `IPv6` for IPv6 targets.
-- `managedLabels.*`: ownership labels used for discovery and protection.
+- `managedLabels.*`: ownership labels used for discovery and protection; generated objects also get `managed-by: edge-manager`.
 - `ingress.*`: optional Ingress that exposes the Edge Manager UI.
 
 Equivalent environment variables are set in `charts/edge-manager/templates/deployment.yaml`.
@@ -303,6 +340,7 @@ Forks publish packages under their own GitHub owner. Use Conventional Commits an
 ## References
 
 - ingress-nginx installation: <https://kubernetes.github.io/ingress-nginx/deploy/>
+- Gateway API: <https://gateway-api.sigs.k8s.io/>
 - ExternalDNS chart: <https://kubernetes-sigs.github.io/external-dns/latest/charts/external-dns/>
 - ExternalDNS annotations: <https://kubernetes-sigs.github.io/external-dns/latest/docs/annotations/annotations/>
 - ExternalDNS RFC2136 tutorial: <https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/rfc2136/>

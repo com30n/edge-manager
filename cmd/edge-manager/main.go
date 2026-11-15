@@ -19,14 +19,24 @@ func main() {
 	cfg := config.Load()
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 
-	client, err := kube.NewClient()
+	clients, err := kube.NewClients()
 	if err != nil {
 		logger.Error("create kubernetes client", "error", err)
 		os.Exit(1)
 	}
 
-	proxyService := proxy.NewService(client, proxy.Options{
+	gatewayParentRefs := proxyGatewayParentRefs(cfg.GatewayParentRefs)
+	ingressRoutesEnabled := cfg.IngressRoutesEnabled
+	gatewayRoutesEnabled := cfg.GatewayRoutesEnabled
+	if !ingressRoutesEnabled && !gatewayRoutesEnabled {
+		ingressRoutesEnabled = true
+	}
+	proxyService := proxy.NewService(clients.Kubernetes, clients.Gateway, proxy.Options{
 		Namespace:                     cfg.Namespace,
+		IngressRoutesEnabled:          ingressRoutesEnabled,
+		GatewayRoutesEnabled:          gatewayRoutesEnabled,
+		GatewayParentRefs:             gatewayParentRefs,
+		ReadOnlyEnabled:               cfg.ReadOnlyEnabled,
 		IngressClassName:              cfg.IngressClassName,
 		FieldManager:                  cfg.FieldManager,
 		PartOfLabelValue:              cfg.PartOfLabelValue,
@@ -48,6 +58,11 @@ func main() {
 	})
 	clientConfig := server.ClientConfig{
 		Namespace: cfg.Namespace,
+		ReadOnly:  server.ClientReadOnlyConfig{Enabled: cfg.ReadOnlyEnabled},
+		Routing: server.ClientRoutingConfig{
+			Ingress: ingressRoutesEnabled,
+			Gateway: gatewayRoutesEnabled,
+		},
 		Defaults: server.ClientDefaults{
 			Scheme:           cfg.DefaultScheme,
 			IngressClassName: cfg.IngressClassName,
@@ -65,6 +80,9 @@ func main() {
 			DefaultAnnotations:        cfg.IngressDefaultAnnotations,
 			BackendProtocolAnnotation: cfg.BackendProtocolAnnotation,
 			SSLRedirectAnnotation:     cfg.SSLRedirectAnnotation,
+		},
+		Gateway: server.ClientGatewayConfig{
+			ParentRefs: gatewayParentRefs,
 		},
 		EndpointSlice: server.ClientEndpointSliceConfig{
 			AddressType: cfg.EndpointSliceAddressType,
@@ -98,4 +116,16 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("shutdown failed", "error", err)
 	}
+}
+
+func proxyGatewayParentRefs(refs []config.GatewayParentRef) []proxy.GatewayParentRef {
+	out := make([]proxy.GatewayParentRef, 0, len(refs))
+	for _, ref := range refs {
+		out = append(out, proxy.GatewayParentRef{
+			Name:        ref.Name,
+			Namespace:   ref.Namespace,
+			SectionName: ref.SectionName,
+		})
+	}
+	return out
 }

@@ -118,6 +118,12 @@ h2 {
   grid-template-columns: minmax(0, 1fr) 390px;
 }
 
+.content-stack {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+
 .panel {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -359,6 +365,16 @@ tbody tr.selected {
   color: #475467;
 }
 
+.badge.ingress {
+  background: #eef4ff;
+  color: #3538cd;
+}
+
+.badge.gateway {
+  background: #fff4e5;
+  color: #b54708;
+}
+
 .kube-summary {
   display: grid;
   gap: 3px;
@@ -411,6 +427,85 @@ tbody tr.selected {
   text-align: center;
 }
 
+.readonly-panel[hidden],
+[hidden] {
+  display: none !important;
+}
+
+.readonly-namespaces {
+  display: grid;
+  gap: 0;
+}
+
+.namespace-details {
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.namespace-details:last-child {
+  border-bottom: 0;
+}
+
+.namespace-details summary {
+  align-items: center;
+  cursor: pointer;
+  display: flex;
+  gap: 8px;
+  font-weight: 800;
+  justify-content: space-between;
+  list-style-position: inside;
+  padding: 12px 18px;
+}
+
+.namespace-details summary::before {
+  color: var(--muted);
+  content: ">";
+  font-size: 12px;
+  transform: rotate(0deg);
+  transition: transform 140ms ease;
+}
+
+.namespace-details[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.namespace-details summary span:first-child {
+  flex: 1;
+}
+
+.namespace-count {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.namespace-details[open] summary {
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.readonly-table-wrap {
+  background: var(--panel);
+}
+
+.readonly-table {
+  min-width: 720px;
+}
+
+col.readonly-route-col {
+  width: 38%;
+}
+
+col.readonly-kube-col {
+  width: 32%;
+}
+
+col.readonly-status-col {
+  width: 30%;
+}
+
+.readonly-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
 .inspector {
   overflow: hidden;
   position: sticky;
@@ -429,7 +524,7 @@ form {
 }
 
 .primary-fields > label:nth-child(1),
-.primary-fields > label:nth-child(2) {
+.primary-fields > label:nth-child(3) {
   grid-column: 1 / -1;
 }
 
@@ -503,7 +598,7 @@ form {
   }
 
   .primary-fields > label:nth-child(1),
-  .primary-fields > label:nth-child(2) {
+  .primary-fields > label:nth-child(3) {
     grid-column: auto;
   }
 }

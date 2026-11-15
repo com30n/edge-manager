@@ -14,6 +14,7 @@ import (
 
 type ProxyService interface {
 	List(ctx context.Context) ([]proxy.HostRoute, error)
+	ListReadOnly(ctx context.Context) ([]proxy.NamespaceSnapshot, error)
 	Get(ctx context.Context, name string) (proxy.HostRoute, error)
 	Apply(ctx context.Context, route proxy.HostRoute) (proxy.HostRoute, error)
 	Delete(ctx context.Context, name string) error
@@ -21,10 +22,22 @@ type ProxyService interface {
 
 type ClientConfig struct {
 	Namespace     string                    `json:"namespace"`
+	ReadOnly      ClientReadOnlyConfig      `json:"readOnly"`
 	Defaults      ClientDefaults            `json:"defaults"`
+	Routing       ClientRoutingConfig       `json:"routing"`
 	ExternalDNS   ClientExternalDNSConfig   `json:"externalDNS"`
 	Ingress       ClientIngressConfig       `json:"ingress"`
+	Gateway       ClientGatewayConfig       `json:"gateway"`
 	EndpointSlice ClientEndpointSliceConfig `json:"endpointSlice"`
+}
+
+type ClientReadOnlyConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
+type ClientRoutingConfig struct {
+	Ingress bool `json:"ingress"`
+	Gateway bool `json:"gateway"`
 }
 
 type ClientDefaults struct {
@@ -38,6 +51,10 @@ type ClientDefaults struct {
 	PathType    string `json:"pathType"`
 	TLS         bool   `json:"tls"`
 	SSLRedirect bool   `json:"sslRedirect"`
+}
+
+type ClientGatewayConfig struct {
+	ParentRefs []proxy.GatewayParentRef `json:"parentRefs"`
 }
 
 type ClientExternalDNSConfig struct {
@@ -64,6 +81,7 @@ func New(proxyService ProxyService, clientConfig ClientConfig, logger *slog.Logg
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(static))))
 	mux.HandleFunc("GET /api/config", app.getConfig)
 	mux.HandleFunc("GET /api/hosts", app.listHosts)
+	mux.HandleFunc("GET /api/read-only", app.listReadOnly)
 	mux.HandleFunc("POST /api/hosts", app.applyHost)
 	mux.HandleFunc("PUT /api/hosts/{name}", app.applyNamedHost)
 	mux.HandleFunc("DELETE /api/hosts/{name}", app.deleteHost)
@@ -95,6 +113,15 @@ func (a *app) listHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, routes)
+}
+
+func (a *app) listReadOnly(w http.ResponseWriter, r *http.Request) {
+	snapshots, err := a.proxy.ListReadOnly(r.Context())
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snapshots)
 }
 
 func (a *app) getConfig(w http.ResponseWriter, r *http.Request) {

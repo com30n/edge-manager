@@ -7,17 +7,39 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	gatewayclientset "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
 )
 
+type Clients struct {
+	Kubernetes kubernetes.Interface
+	Gateway    gatewayclientset.Interface
+}
+
 func NewClient() (kubernetes.Interface, error) {
+	clients, err := NewClients()
+	if err != nil {
+		return nil, err
+	}
+	return clients.Kubernetes, nil
+}
+
+func NewClients() (Clients, error) {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		cfg, err = clientcmd.BuildConfigFromFlags("", kubeconfigPath())
 		if err != nil {
-			return nil, err
+			return Clients{}, err
 		}
 	}
-	return kubernetes.NewForConfig(cfg)
+	kubeClient, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return Clients{}, err
+	}
+	gatewayClient, err := gatewayclientset.NewForConfig(cfg)
+	if err != nil {
+		return Clients{}, err
+	}
+	return Clients{Kubernetes: kubeClient, Gateway: gatewayClient}, nil
 }
 
 func kubeconfigPath() string {

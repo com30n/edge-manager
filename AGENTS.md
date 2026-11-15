@@ -6,8 +6,8 @@ Edge Manager is a Go web service for managing Kubernetes reverse-proxy routes. K
 
 - `cmd/edge-manager/`: process entry point, dependency wiring, HTTP server startup.
 - `internal/config/`: environment parsing for `EDGE_*` settings. Add new runtime knobs here first.
-- `internal/kube/`: Kubernetes client construction from in-cluster config or `KUBECONFIG`.
-- `internal/proxy/`: core Kubernetes logic. This renders, lists, applies, validates, and deletes `Ingress`, selector-less `Service`, and `EndpointSlice` objects.
+- `internal/kube/`: Kubernetes and Gateway API client construction from in-cluster config or `KUBECONFIG`.
+- `internal/proxy/`: core Kubernetes logic. This renders, lists, applies, validates, and deletes `Ingress` or Gateway API `HTTPRoute`, selector-less `Service`, and `EndpointSlice` objects.
 - `internal/server/`: HTTP API, embedded static assets, and response models such as `/api/config`.
 - `internal/server/static/`: dependency-free HTML/CSS/JS UI. UI defaults should come from `/api/config`, not duplicated constants.
 - `charts/edge-manager/`: Helm chart. Add install-time options in `values.yaml` and wire them through templates.
@@ -15,23 +15,26 @@ Edge Manager is a Go web service for managing Kubernetes reverse-proxy routes. K
 
 ## Implementation Notes
 
-Managed routes are discovered through ownership labels, especially `app.kubernetes.io/part-of` from `managedLabels.partOf`. Do not modify existing Kubernetes objects unless they carry this project’s configured ownership labels.
+Managed routes are discovered through ownership labels, especially `app.kubernetes.io/part-of` from `managedLabels.partOf`. Generated managed objects also carry the annotation `managed-by: edge-manager`. Do not modify existing Kubernetes objects unless they carry this project’s configured ownership labels.
 
 The apply path uses Kubernetes server-side apply for:
 
 - `Service`: selector-less `ClusterIP` service with a named `http` or `https` port.
 - `EndpointSlice`: manual endpoint target for the service.
 - `Ingress`: host/path routing plus generated annotations.
+- `HTTPRoute`: Gateway API route with configured parentRefs and the generated Service as backend.
 
-Create/update currently expects a public DNS host and creates an ingress-backed route. Listing may still show existing managed service-only records. Keep examples generic: use `app.example.com` and documentation IPs such as `192.0.2.10`; never commit private IPs, real home domains, kubeconfigs, tokens, or user-specific hostnames.
+Create/update expects a public DNS host and creates either an ingress-backed or gateway-backed route based on `routeType`. Listing may still show existing managed service-only records. Keep examples generic: use `app.example.com` and documentation IPs such as `192.0.2.10`; never commit private IPs, real home domains, kubeconfigs, tokens, or user-specific hostnames.
 
-Ingress defaults, external-dns annotations, path type, service ports, endpoint address type, and ownership labels are configurable. Avoid hardcoding `nginx`, external-dns keys, private domains, or target networks in Go or frontend code.
+Ingress defaults, Gateway parent refs, external-dns annotations, path type, service ports, endpoint address type, and ownership labels are configurable. Avoid hardcoding `nginx`, Gateway names, external-dns keys, private domains, or target networks in Go or frontend code.
 
 ## Configuration Surface
 
 The Helm chart maps these values to `EDGE_*` env vars:
 
 - `targetNamespace`: namespace where managed route objects are created.
+- `routing.ingress.enabled`, `routing.gateway.enabled`, `routing.gateway.parentRefs`: route provider availability and selectable Gateway parents.
+- `readOnly.enabled`: cluster-wide read-only namespace overview for unmanaged Ingress/HTTPRoute objects.
 - `ingressClassName`: default generated ingress class.
 - `fieldManager`: server-side apply manager name.
 - `managedLabels.partOf`, `managedLabels.managedBy`: ownership/discovery labels.
@@ -56,6 +59,9 @@ Ask for:
 - Target namespace for managed routes, for example `edge-proxy`.
 - Whether Helm may create the service account and RBAC.
 - Ingress controller and generated route `ingressClassName`.
+- Whether generated records should support Ingress, Gateway API, or both.
+- Gateway API parent references, if `routing.gateway.enabled=true`.
+- Whether cluster-wide read-only route overview should be enabled.
 - Public host for the Edge Manager UI, or whether UI ingress should stay disabled.
 - TLS behavior for the UI ingress and generated route ingresses.
 - external-dns usage: enabled/disabled, hostname annotation key, TTL/target annotations if needed.
@@ -78,7 +84,8 @@ After deployment, verify:
 
 - `kubectl rollout status deployment/edge-manager -n <release-namespace>`
 - `kubectl get pod,svc,ingress -n <release-namespace>`
-- `kubectl auth can-i create ingress -n <targetNamespace> --as system:serviceaccount:<release-namespace>:<serviceAccount>`
+- `kubectl auth can-i create ingress -n <targetNamespace> --as system:serviceaccount:<release-namespace>:<serviceAccount>` when Ingress routing is enabled.
+- `kubectl auth can-i create httproute.gateway.networking.k8s.io -n <targetNamespace> --as system:serviceaccount:<release-namespace>:<serviceAccount>` when Gateway routing is enabled.
 - `GET /api/config` returns the intended defaults.
 - The UI loads and can list existing managed routes.
 
@@ -94,7 +101,7 @@ Use the source checkout chart only for development or when the user explicitly a
 
 ## Testing Guidelines
 
-Use Go’s `testing` package and `client-go` fake clients for manifest behavior. Add or update tests for defaulting, generated annotations, ownership labels, path type, EndpointSlice address type, validation failures, and merge behavior across `Ingress`, `Service`, and `EndpointSlice`.
+Use Go’s `testing` package, `client-go` fake clients, and `sigs.k8s.io/gateway-api` fake clients for manifest behavior. Add or update tests for defaulting, generated annotations, ownership labels, path type, EndpointSlice address type, validation failures, and merge behavior across `Ingress`, `HTTPRoute`, `Service`, and `EndpointSlice`.
 
 For UI changes, verify the rendered page, not just `node --check`. Check that the table is readable, no text overlaps, `/api/config` defaults appear in the form, and desktop layout has no horizontal overflow.
 

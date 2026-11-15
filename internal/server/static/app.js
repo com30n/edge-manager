@@ -12,10 +12,19 @@ const resetButton = document.querySelector("#reset-form");
 const searchInput = document.querySelector("#search");
 const schemeFilter = document.querySelector("#scheme-filter");
 const statusFilter = document.querySelector("#status-filter");
+const managedNamespaceEl = document.querySelector("#managed-namespace");
+const readOnlyPanel = document.querySelector(".readonly-panel");
+const readOnlyCount = document.querySelector("#readonly-count");
+const readOnlyMessage = document.querySelector("#readonly-message");
+const readOnlyNamespaces = document.querySelector("#readonly-namespaces");
 
 let routes = [];
+let readOnlySnapshots = [];
 let pendingDeleteName = "";
 let appConfig = {
+  namespace: "edge-proxy",
+  readOnly: { enabled: true },
+  routing: { ingress: true, gateway: false },
   defaults: {
     scheme: "http",
     ingressClassName: "nginx",
@@ -28,6 +37,7 @@ let appConfig = {
   endpointSlice: { addressType: "IPv4" },
   externalDNS: { enabled: true, hostnameAnnotation: "external-dns.alpha.kubernetes.io/hostname", defaultAnnotations: {} },
   ingress: { defaultAnnotations: {}, backendProtocolAnnotation: "", sslRedirectAnnotation: "" },
+  gateway: { parentRefs: [] },
 };
 
 async function api(path, options = {}) {
@@ -49,6 +59,25 @@ async function loadRoutes() {
   pendingDeleteName = "";
   tableMessage.textContent = "";
   renderRoutes();
+  await loadReadOnly();
+}
+
+async function loadReadOnly() {
+  if (!appConfig.readOnly?.enabled) {
+    readOnlyPanel.hidden = true;
+    return;
+  }
+  readOnlyMessage.textContent = "Loading...";
+  try {
+    readOnlySnapshots = await api("/api/read-only");
+    readOnlyMessage.textContent = "";
+    renderReadOnly();
+  } catch (error) {
+    readOnlyPanel.hidden = false;
+    readOnlyNamespaces.innerHTML = "";
+    readOnlyCount.textContent = "Read-only namespace overview is unavailable.";
+    readOnlyMessage.textContent = error.message;
+  }
 }
 
 async function loadConfig() {
@@ -68,15 +97,30 @@ async function loadConfig() {
       ...appConfig.externalDNS,
       ...(config.externalDNS || {}),
     },
+    readOnly: {
+      ...appConfig.readOnly,
+      ...(config.readOnly || {}),
+    },
+    routing: {
+      ...appConfig.routing,
+      ...(config.routing || {}),
+    },
     ingress: {
       ...appConfig.ingress,
       ...(config.ingress || {}),
+    },
+    gateway: {
+      ...appConfig.gateway,
+      ...(config.gateway || {}),
     },
     endpointSlice: {
       ...appConfig.endpointSlice,
       ...(config.endpointSlice || {}),
     },
   };
+  managedNamespaceEl.textContent = appConfig.namespace || "edge-proxy";
+  syncProviderControls();
+  syncGatewayParentOptions();
 }
 
 function renderRoutes() {
@@ -106,6 +150,72 @@ function renderRoutes() {
   }
 }
 
+function renderReadOnly() {
+  readOnlyNamespaces.innerHTML = "";
+  const snapshots = readOnlySnapshots.filter((item) => (item.routes || []).length > 0);
+  readOnlyPanel.hidden = !appConfig.readOnly?.enabled || snapshots.length === 0;
+  const total = snapshots.reduce((sum, item) => sum + (item.routes || []).length, 0);
+  readOnlyCount.textContent =
+    total === 0
+      ? "No read-only routes outside the managed namespace."
+      : `${total} read-only routes in ${snapshots.length} ${snapshots.length === 1 ? "namespace" : "namespaces"}`;
+
+  for (const snapshot of snapshots) {
+    const details = document.createElement("details");
+    details.className = "namespace-details";
+    details.open = true;
+    const summary = document.createElement("summary");
+    const title = document.createElement("span");
+    title.textContent = snapshot.namespace;
+    const count = document.createElement("span");
+    count.className = "namespace-count";
+    count.textContent = `${snapshot.routes.length} routes`;
+    summary.append(title, count);
+    details.append(summary);
+
+    const wrap = document.createElement("div");
+    wrap.className = "readonly-table-wrap table-wrap";
+    const table = document.createElement("table");
+    table.className = "readonly-table";
+    table.innerHTML = `
+      <colgroup>
+        <col class="readonly-route-col" />
+        <col class="readonly-kube-col" />
+        <col class="readonly-status-col" />
+      </colgroup>
+      <thead>
+        <tr>
+          <th>Route</th>
+          <th>Cluster objects</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    `;
+    const tbody = table.querySelector("tbody");
+    for (const route of snapshot.routes) {
+      const row = document.createElement("tr");
+      const routeCell = document.createElement("td");
+      routeCell.className = "route-cell";
+      routeCell.append(readOnlyRouteSummary(route));
+
+      const kubeCell = document.createElement("td");
+      kubeCell.className = "kube-cell";
+      kubeCell.append(readOnlyKubernetesSummary(route));
+
+      const statusCell = document.createElement("td");
+      statusCell.className = "kube-cell";
+      statusCell.append(readOnlyStatusSummary(route));
+
+      row.append(routeCell, kubeCell, statusCell);
+      tbody.append(row);
+    }
+    wrap.append(table);
+    details.append(wrap);
+    readOnlyNamespaces.append(details);
+  }
+}
+
 function filteredRoutes() {
   const query = searchInput.value.trim().toLowerCase();
   const scheme = schemeFilter.value;
@@ -116,7 +226,10 @@ function filteredRoutes() {
       route.host,
       route.targetIP,
       route.targetPort,
+      route.routeType,
+      formatGatewayRef(route.gatewayParentRef),
       route.status?.loadBalancer,
+      route.status?.httpRoute,
       route.status?.endpointSlice,
     ]
       .filter(Boolean)
@@ -124,11 +237,7 @@ function filteredRoutes() {
       .toLowerCase();
     const matchesSearch = query === "" || haystack.includes(query);
     const matchesScheme = scheme === "all" || route.scheme === scheme;
-    const hasIngress = Boolean(route.host);
-    const matchesStatus =
-      status === "all" ||
-      (status === "ingress" && hasIngress) ||
-      (status === "service-only" && !hasIngress);
+    const matchesStatus = status === "all" || routeType(route) === status;
     return matchesSearch && matchesScheme && matchesStatus;
   });
 }
@@ -198,6 +307,7 @@ function fillForm(route) {
   formTitle.textContent = `Edit ${route.name}`;
   formSubtitle.textContent = route.host || "Service-only route";
   form.elements.name.value = route.name || "";
+  form.elements.routeType.value = routeType(route);
   form.elements.host.value = route.host || "";
   form.elements.targetIP.value = route.targetIP || "";
   form.elements.targetPort.value = route.targetPort || "";
@@ -206,12 +316,14 @@ function fillForm(route) {
   form.elements.path.value = route.path || defaultPath();
   form.elements.pathType.value = route.pathType || defaultPathType();
   form.elements.ingressClassName.value = route.ingressClassName || defaultIngressClassName();
+  form.elements.gatewayParentRef.value = serializeGatewayRef(route.gatewayParentRef || defaultGatewayParentRef());
   form.elements.tls.checked = route.tls !== false;
   form.elements.sslRedirect.checked = route.sslRedirect !== false;
   form.elements.extraAnnotations.value = route.extraAnnotations
     ? JSON.stringify(route.extraAnnotations, null, 2)
     : "";
   document.querySelector(".advanced").open = Boolean(route.extraAnnotations && Object.keys(route.extraAnnotations).length);
+  syncProviderVisibility();
   formMessage.textContent = "";
   pendingDeleteName = "";
   renderRoutes();
@@ -223,13 +335,16 @@ function clearForm() {
   formTitle.textContent = "New host";
   formSubtitle.textContent = "Create a reverse-proxy record.";
   form.elements.scheme.value = defaultScheme();
+  form.elements.routeType.value = defaultRouteType();
   form.elements.path.value = defaultPath();
   form.elements.pathType.value = defaultPathType();
   form.elements.ingressClassName.value = defaultIngressClassName();
+  form.elements.gatewayParentRef.value = serializeGatewayRef(defaultGatewayParentRef());
   form.elements.servicePort.value = defaultServicePort({ scheme: form.elements.scheme.value });
   form.elements.tls.checked = appConfig.defaults.tls !== false;
   form.elements.sslRedirect.checked = appConfig.defaults.sslRedirect !== false;
   document.querySelector(".advanced").open = false;
+  syncProviderVisibility();
   formMessage.textContent = "";
   pendingDeleteName = "";
   renderRoutes();
@@ -243,6 +358,7 @@ function readForm() {
   }
   return {
     name: form.elements.name.value.trim(),
+    routeType: form.elements.routeType.value,
     host: form.elements.host.value.trim(),
     targetIP: form.elements.targetIP.value.trim(),
     targetPort: Number(form.elements.targetPort.value),
@@ -251,6 +367,7 @@ function readForm() {
     path: form.elements.path.value.trim() || defaultPath(),
     pathType: form.elements.pathType.value || defaultPathType(),
     ingressClassName: form.elements.ingressClassName.value.trim() || defaultIngressClassName(),
+    gatewayParentRef: parseGatewayRef(form.elements.gatewayParentRef.value),
     tls: form.elements.tls.checked,
     sslRedirect: form.elements.sslRedirect.checked,
     extraAnnotations,
@@ -282,6 +399,86 @@ function defaultPathType() {
 
 function defaultIngressClassName() {
   return appConfig.defaults.ingressClassName || "nginx";
+}
+
+function defaultRouteType() {
+  if (appConfig.routing?.ingress !== false) return "ingress";
+  return "gateway";
+}
+
+function routeType(route) {
+  return route.routeType || (route.status?.httpRoute ? "gateway" : "ingress");
+}
+
+function defaultGatewayParentRef() {
+  return appConfig.gateway?.parentRefs?.[0] || {};
+}
+
+function serializeGatewayRef(ref = {}) {
+  if (!ref.name) return "";
+  return [ref.namespace || "", ref.name || "", ref.sectionName || ""].join("/");
+}
+
+function parseGatewayRef(value) {
+  const [namespace, name, sectionName] = String(value || "").split("/");
+  return { namespace, name, sectionName };
+}
+
+function formatGatewayRef(ref = {}) {
+  if (!ref.name) return "";
+  const namespace = ref.namespace ? `${ref.namespace}/` : "";
+  const section = ref.sectionName ? `:${ref.sectionName}` : "";
+  return `${namespace}${ref.name}${section}`;
+}
+
+function syncProviderControls() {
+  setOptionAvailable(form.elements.routeType, "ingress", appConfig.routing?.ingress !== false);
+  setOptionAvailable(form.elements.routeType, "gateway", appConfig.routing?.gateway === true);
+  setOptionAvailable(statusFilter, "ingress", appConfig.routing?.ingress !== false);
+  setOptionAvailable(statusFilter, "gateway", appConfig.routing?.gateway === true);
+  if (form.elements.routeType.selectedOptions[0]?.hidden) {
+    form.elements.routeType.value = defaultRouteType();
+  }
+  if (statusFilter.selectedOptions[0]?.hidden) {
+    statusFilter.value = "all";
+  }
+  syncProviderVisibility();
+}
+
+function setOptionAvailable(select, value, available) {
+  const option = [...select.options].find((item) => item.value === value);
+  if (!option) return;
+  option.hidden = !available;
+  option.disabled = !available;
+}
+
+function syncGatewayParentOptions() {
+  const select = form.elements.gatewayParentRef;
+  select.innerHTML = "";
+  const parentRefs = appConfig.gateway?.parentRefs || [];
+  if (parentRefs.length === 0) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "No gateway configured";
+    select.append(option);
+    return;
+  }
+  for (const ref of parentRefs) {
+    const option = document.createElement("option");
+    option.value = serializeGatewayRef(ref);
+    option.textContent = formatGatewayRef(ref);
+    select.append(option);
+  }
+}
+
+function syncProviderVisibility() {
+  const isGateway = form.elements.routeType.value === "gateway";
+  document.querySelectorAll(".ingress-only").forEach((item) => {
+    item.hidden = isGateway;
+  });
+  document.querySelectorAll(".gateway-only").forEach((item) => {
+    item.hidden = !isGateway;
+  });
 }
 
 function upstreamSummary(route) {
@@ -320,7 +517,7 @@ function hostSummary(route) {
     name.textContent = route.name;
     const fallback = document.createElement("span");
     fallback.className = "route-meta";
-    fallback.textContent = "No ingress host";
+    fallback.textContent = `No public host · ${routeType(route) === "gateway" ? "Gateway API" : "Ingress"}`;
     wrapper.append(name, fallback);
     return wrapper;
   }
@@ -332,7 +529,7 @@ function hostSummary(route) {
   link.textContent = route.host;
   const name = document.createElement("span");
   name.className = "route-meta";
-  name.textContent = route.name;
+  name.textContent = `${route.name} · ${routeType(route) === "gateway" ? "Gateway API" : "Ingress"}`;
   wrapper.append(link, name);
   return wrapper;
 }
@@ -342,15 +539,83 @@ function kubernetesSummary(route) {
   wrapper.className = "kube-summary";
   const servicePort = route.servicePort || defaultServicePort(route);
   wrapper.append(kubeLine("Service", `:${servicePort} -> :${route.targetPort || "?"}`));
-  wrapper.append(kubeLine("Ingress", ingressState(route), route.host ? "" : "warn"));
+  if (routeType(route) === "gateway") {
+    wrapper.append(kubeLine("HTTPRoute", httpRouteState(route), route.status?.httpRoute ? "" : "warn"));
+    wrapper.append(kubeLine("Gateway", formatGatewayRef(route.gatewayParentRef) || "Not configured", route.gatewayParentRef?.name ? "" : "warn"));
+  } else {
+    wrapper.append(kubeLine("Ingress", ingressState(route), route.host ? "" : "warn"));
+  }
   wrapper.append(kubeLine("EndpointSlice", route.status?.endpointSlice || "Missing", route.status?.endpointSlice ? "" : "warn"));
   return wrapper;
+}
+
+function readOnlyRouteSummary(route) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "host-summary";
+  const hosts = route.hosts || [];
+  if (hosts.length === 0) {
+    const name = document.createElement("strong");
+    name.textContent = route.name;
+    const fallback = document.createElement("span");
+    fallback.className = "route-meta";
+    fallback.textContent = `No public host · ${readOnlyProviderLabel(route)}`;
+    wrapper.append(name, fallback);
+    return wrapper;
+  }
+
+  const link = document.createElement("a");
+  link.className = "host";
+  link.href = `${route.tls ? "https" : "http"}://${hosts[0]}`;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = hosts[0];
+  link.title = hosts.join(", ");
+
+  const meta = document.createElement("span");
+  meta.className = "route-meta";
+  meta.textContent = `${route.name} · ${readOnlyProviderLabel(route)}${hosts.length > 1 ? ` · +${hosts.length - 1} ${hosts.length === 2 ? "host" : "hosts"}` : ""}`;
+  wrapper.append(link, meta);
+  return wrapper;
+}
+
+function readOnlyKubernetesSummary(route) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "kube-summary";
+  wrapper.append(kubeLine("Namespace", route.namespace || "Unknown"));
+  if (route.kind === "HTTPRoute") {
+    const gateways = route.parentRefs?.map(formatGatewayRef).join(", ") || "Not configured";
+    wrapper.append(kubeLine("Gateway", gateways, route.parentRefs?.length ? "" : "warn"));
+  } else {
+    wrapper.append(kubeLine("Class", route.ingressClass || "Default"));
+  }
+  return wrapper;
+}
+
+function readOnlyStatusSummary(route) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "kube-summary";
+  wrapper.append(kubeLine("Provider", route.kind));
+  if (route.kind === "HTTPRoute") {
+    wrapper.append(kubeLine("TLS", route.tls ? "Enabled" : "Off"));
+    return wrapper;
+  }
+  wrapper.append(kubeLine("Address", route.loadBalancer || "Waiting for LB", route.loadBalancer ? "" : "warn"));
+  return wrapper;
+}
+
+function readOnlyProviderLabel(route) {
+  return route.kind === "HTTPRoute" ? "Gateway API" : "Ingress";
 }
 
 function ingressState(route) {
   if (!route.host) return "No public host";
   if (route.status?.loadBalancer) return route.status.loadBalancer;
   return "Waiting for LB";
+}
+
+function httpRouteState(route) {
+  if (route.status?.httpRoute) return route.status.httpRoute;
+  return route.host ? "Pending" : "No public host";
 }
 
 function kubeLine(label, value, tone = "") {
@@ -403,6 +668,7 @@ searchInput.addEventListener("input", renderRoutes);
 schemeFilter.addEventListener("change", renderRoutes);
 statusFilter.addEventListener("change", renderRoutes);
 form.elements.scheme.addEventListener("change", syncServicePortWithScheme);
+form.elements.routeType.addEventListener("change", syncProviderVisibility);
 
 async function init() {
   try {

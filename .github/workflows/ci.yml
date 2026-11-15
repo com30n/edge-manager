@@ -34,6 +34,9 @@ jobs:
       - name: Check frontend JavaScript
         run: node --check internal/server/static/app.js
 
+      - name: Run frontend contract tests
+        run: node --test internal/server/static_contract.test.mjs
+
       - name: Set up Helm
         uses: azure/setup-helm@v5.0.0
         with:
