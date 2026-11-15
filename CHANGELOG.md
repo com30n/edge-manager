@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+## [0.2.0]
+
+### Added
+
+- Managed objects now include the `managed-by: edge-manager` annotation.
+- Gateway API `HTTPRoute` support with selectable Gateway parent references.
+- Read-only UI overview of unmanaged Ingress/HTTPRoute objects in other namespaces.
+
 ## [0.1.0]
 
 ### Added
